@@ -369,3 +369,62 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 
 **Check by eye**
 - On your phone: open a client, check that step 2 is now short, and that tapping a section heading opens it. Say if any section should start open.
+
+---
+
+## 2026-11-21: keep private client material out of git
+
+**Done**
+- **Fixtures split in two:**
+  - The four fixtures copied from the owner's real messages (some details partly real) moved to `src/import/fixtures/private/`, which is git-ignored. They were removed from git's index (still on disk, still byte-identical to `samples.txt`).
+  - Four **invented** fixtures with the same file names are now tracked in `src/import/fixtures/invented/`. Their names, numbers, addresses and businesses are all made up, but they copy the real formats and mistakes: forward headers, `*` and `•` bullets, `:` / `-` / no separator, blank answers, "None", a three- and a four-part name, an email without an ending, a short Ghana Card, a mistyped and a junk business digital address, a digital address inside a house-number field, a maiden name with a remark, Windows line endings. A script wrote them, to control line endings and characters.
+- **`src/import/fixtures.test.ts`** runs the *same* structure checks on both sets. The invented set is required. The private set runs only when all four files are present, and otherwise shows one skipped test, "not on this machine". No assertion was dropped or loosened.
+- **`src/import/fixtures/README.md`** (tracked) explains the two sets and the rule.
+- **`.gitignore`** now also ignores:
+  - `src/import/fixtures/private/` and any `private/`, `client-data/`, `clients/`, `backups/` or `exports/` folder;
+  - app backups (`bizreg-backup-*.json`, `*backup*.json`);
+  - every PDF except the blank forms in `public/forms/` (filled forms, packs, alignment sheets);
+  - Word, Excel, CSV, ODT and RTF files, and photos (`jpg`, `jpeg`, `heic`, `heif`, `webp`, and `png` except the app icons in `public/`);
+  - `phone-check-output/` and `.claude/settings.local.json`.
+  - Checked with `git check-ignore` on example paths. No file already in git is hidden by the new rules.
+- **`.gitattributes`:** byte-exact line endings for fixtures in any subfolder.
+- **CLAUDE.md section 9** updated.
+
+**Checks**
+- **History:**
+  - The repository has **no remote**; it has never been pushed, so nothing has gone online.
+  - `samples.txt` was never committed.
+  - The four partly-real fixtures were committed in 5 commits: 5d07fb1 (phase 12), 6f218d0, 57a04b8, 5f44c50 and e79c0fb. They are still in those commits.
+  - A search of every commit for distinctive details from the real messages found them **only** in those four fixture files.
+- **Every file git would keep** (tracked and untracked-but-not-ignored, 159 files): no detail from the real messages. The public district-code table was excluded from this search because some real district names in it are also places in the messages.
+- **Fresh checkout:** the staged tree was exported to an empty folder (no `samples.txt`, no `private/`), with `node_modules` linked. Typecheck pass; tests **286 passed, 1 skipped** (the private set, cleanly); build pass.
+- **In the project:** typecheck pass; tests **300/300** (the private set adds 14); build pass. The build output contains none of the private details.
+
+**Owner action needed: remove the private fixtures from history before the repository is ever shared or pushed**
+They are only on this computer now, but anyone given a copy of the repository could read them from the old commits. Since nothing has been pushed, rewriting the local history is safe; it changes the IDs of the commits from 5d07fb1 onward. In the project folder (PowerShell):
+
+```powershell
+git stash list   # should be empty; commit or stash any work first
+git filter-branch --index-filter "git rm --cached --ignore-unmatch -q src/import/fixtures/sole-labelled-form.txt src/import/fixtures/company-three-people-forwarded.txt src/import/fixtures/company-person-dash-bullets.txt src/import/fixtures/company-person-spaced-bullets.txt" -- --all
+git for-each-ref --format="%(refname)" refs/original/ | ForEach-Object { git update-ref -d $_ }
+git reflog expire --expire=now --all
+git gc --prune=now
+# Check: this must print nothing
+git log --all --oneline -- src/import/fixtures/sole-labelled-form.txt
+```
+- Only the four old top-level paths are removed. The invented fixtures (in `invented/`) and your local `private/` copies are not touched.
+- If a copy of the repository was ever made elsewhere (USB stick, zip, another folder), delete it or clean it the same way.
+
+**Other copies of the private text outside git**
+- `samples.txt` and `src/import/fixtures/private/` on this computer (intended).
+- Claude Code keeps a local record of this working session under your user folder (`.claude/projects/...`). It includes the text of `samples.txt`, because it was read here to build the fixtures. Delete that session's record if you want no copy there.
+
+**Assumptions**
+- The four fixture files are the only partly-real material; the rest of the project uses invented sample data.
+- PNG files outside `public/` and every PDF outside `public/forms/` are never part of the app, so ignoring them all is safe.
+
+**Results**
+- Typecheck: pass. Tests: 300/300 in the project; 286 passed + 1 skipped on the fresh checkout. Build: pass.
+
+**Check by eye**
+- Run the history clean-up above (or tell me to), then the check command, which should print nothing.

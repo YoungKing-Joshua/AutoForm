@@ -2,5 +2,39 @@ node_modules
 dist
 dev-dist
 *.local
-# The owner's client messages (details altered). Only the fixtures in src/import/fixtures/ are kept in git.
+.claude/settings.local.json
+
+# ---- Private client material: never commit (see CLAUDE.md section 9) ----
+# The owner's client messages (some details partly real) and the fixtures copied from them.
 samples.txt
+src/import/fixtures/private/
+# Anything named or placed as private/client data, anywhere in the project.
+**/private/
+**/client-data/
+**/clients/
+**/backups/
+**/exports/
+# Backups and exports downloaded from the app (Settings > Save a backup; filled forms and packs).
+bizreg-backup-*.json
+*backup*.json
+# Filled forms, packs and alignment sheets: every PDF except the blank forms the app ships with.
+*.pdf
+!public/forms/*.pdf
+# Client documents and spreadsheets dropped into the project by mistake (none are part of the app).
+*.docx
+*.doc
+*.xlsx
+*.xls
+*.csv
+*.odt
+*.rtf
+# Photos (signatures, Ghana Cards) dropped into the project by mistake; the app's own icons are kept.
+*.jpg
+*.jpeg
+*.heic
+*.heif
+*.webp
+*.png
+!public/*.png
+# Output of the phone check script.
+phone-check-output/
