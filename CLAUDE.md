@@ -32,7 +32,7 @@ Typecheck and tests must pass before any task is called done.
 
 ## 4. How we got here (phases 1 to 10, all done)
 
-The project was built in phases, delivered as text bundles and unpacked into the repo. The bundles are kept in `previous phases/` (`phase1.txt` ... `phase10.txt`); to rebuild, run `node unpack.mjs "previous phases/phase1.txt" ... "previous phases/phase10.txt"` from the project folder, in order (later files overwrite earlier ones). The blank PDFs are not in the bundles. The folder is not a git repository; the bundles and README are the record. Grouping of the early phases is approximate.
+The project was built in phases, delivered as text bundles and unpacked into the repo. The bundles are kept in `previous phases/` (`phase1.txt` ... `phase10.txt`); to rebuild, run `node unpack.mjs "previous phases/phase1.txt" ... "previous phases/phase10.txt"` from the project folder, in order (later files overwrite earlier ones). The blank PDFs are not in the bundles. The project has been a git repository since the commit "baseline" (2026-11-21, after phase 10 and the 26A/26C page fix); from then on, git history, `docs/PROGRESS.md` and the README are the record. Grouping of the early phases is approximate.
 
 - **Foundations (phases 1-2):** schema (a client is a `ClientDoc` with `people[]` and a `registration`), local storage in IndexedDB with backup and restore, the offline service worker, the PDF mapping engine, and Form A for sole proprietors, with a preview and a calibration tool for nudging printed positions.
 - **Company registration and data entry (phases 3-5):** Form 3 (company with shares), the client editor, readiness checks, and spreadsheet import.
@@ -93,6 +93,7 @@ Inside the guardrails you are trusted to decide. Treat the roadmap as direction,
 - Match existing code style. Add or update a test for every behaviour change.
 - When delivering code outside the repo, give one TXT with each file's path followed by its code.
 - When you finish a phase, update sections 4 and 5 of this file and the open assumptions below.
+- **Progress log:** after every task, append a short entry to the end of `docs/PROGRESS.md` (newest last) with: the date; what you did; assumptions made; typecheck, test and build results (actual output, including failures); and anything the owner needs to check by eye (printed positions, layout, wording). Write "None" rather than leaving a heading out.
 
 ## 9. Recognising pasted or uploaded details (phases 12-13)
 
