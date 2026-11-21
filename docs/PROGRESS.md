@@ -268,3 +268,72 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 - On a client page, the green address note under each address, the "Use this" button, and the yellow note when a region disagrees.
 - A few real clients' digital addresses: is the suggested district right? The table is unverified.
 - Decide whether you want an online town lookup at all (see CLAUDE.md section 10).
+
+---
+
+## 2026-11-21: open owner checks before phase 15
+
+**Done**
+- Recorded at the owner's request: two checks are **still pending for the owner**.
+  - **Phase 13, real files:** document reading has only been tested on files built in the tests. Drop real client Word, PDF and Excel files on the paste screen and confirm the details land in the right fields.
+  - **Phase 14, real addresses:** the region and district suggestions (mostly from the unverified Wikipedia code table) have not been checked against real clients' digital addresses. Try a few and confirm the suggested district.
+
+**Assumptions**
+- None.
+
+**Results**
+- No code changed (typecheck, 277/277 tests and build passed in the phase 14 entry).
+
+**Check by eye**
+- Open: the two checks above.
+
+---
+
+## 2026-11-21: phase 15, polish and signatures
+
+**Done**
+- **Phone check, `scripts/phone-check.mjs`:**
+  - Drives headless Edge at 390×844 with touch emulation through the DevTools protocol (no new library).
+  - Covers: home (empty, new client, with clients), sample client, signature editor, client with every section open, paste and review, Settings, spreadsheet import, calibration.
+  - Per screen it measures sideways overflow, tap targets under 44 px and text under 12 px, and saves screenshots. Each screen must show expected text before it is measured.
+  - It then checks the manifest, installability, service-worker caching, and an offline reload that shows a PDF.
+- **Bug in my first checker run:** it changed only the `#` part of the address, so the page never reloaded and the "client page" screenshots were really the home screen. Every screen now loads fresh and is confirmed before it is measured.
+- **Fixes from the check:**
+  - Checkbox labels at least 44 px tall (the "Leave out" box was 20 px).
+  - The company / sole proprietor radio choices no longer push the radio away from its words.
+  - Person card headers 44 px tall (were 23 px).
+  - Print-step labels and the "Sample" badge raised above 12 px.
+  - Signature sliders 44 px tall.
+  - Field-list rows in the calibration tool are larger on touch screens.
+  - On the review screen, the suggested region and district now each have their own short reason instead of the same long sentence twice.
+- **Signature editor (`SignatureControl.tsx`):**
+  - "Take a photo" (camera on phones) or "Choose a picture".
+  - Before and after (the after picture on a checkerboard); background removal from gentle to strong; Turn; Crop each edge; Reset.
+  - "Save signature" or Cancel: nothing is saved before Save.
+- **Signature cleaning (`signatureImage.ts`):** new `rotateRgba`, `cropRgba`, `cleaningLevels` and `paperLevel`. The normal setting adapts to the paper's brightness, so grey paper in a dim photo is removed. At 50 on white paper the limits are the same as before (120/215).
+- **Installing:** PNG icons (192, 512), a maskable 512 and an Apple home-screen icon (180), all rendered from `icon.svg` by `scripts/make-icons.mjs`. Added to the manifest, `index.html` (`apple-touch-icon`, app title, description) and the offline cache (`png` added).
+- `docs/USER-GUIDE.md`: a one-page plain-language guide (add a client, check what was read, the four steps, signature, digital address help, printing at 100% on A4, backups, installing). Every button name in it was checked against the app.
+- Tests: 8 new in `src/lib/signatureImage.test.ts`: rotate (4 turns), crop (edges, limits, cropping out a stray mark), cleaning strength, and grey paper with a shadow band (fixed limits keep the page; paper-adapted limits keep only the ink).
+- README (signature flow, phone check, icons, guide link) and CLAUDE.md sections 3, 4, 5 and 10 updated.
+
+**Assumptions**
+- Headless Edge at 390×844 with touch emulation stands in for a phone; the app has not been tried on a real one.
+- The calibration tool stays a desktop tool under Advanced: its small controls and its page scrolling inside its own box are accepted.
+- Paper brightness = the 60th percentile of the photo's brightness (the ink is a small part of the picture).
+
+**Results**
+- Typecheck: pass.
+- Tests: 285/285 pass (28 files). The new signature tests passed on their first run.
+- Build: pass (34 files in the offline cache; same warnings as before).
+- **Phone check of the production build (final run):**
+  - All 10 everyday screens: 0 px sideways overflow, no tap targets under 44 px, no text under 12 px. Calibration (Advanced): 5 small controls.
+  - The signature was saved and shown.
+  - Manifest errors: none. Installability errors: none. Manifest icons: SVG, 192, 512, maskable 512. Apple home-screen icon linked.
+  - Service worker active and controlling the page. Cached: PDF worker, blank forms, mappings, icons.
+  - Offline: home loads, and calibration renders a PDF page.
+
+**Check by eye**
+- On a real phone: install to the home screen (Android and iPhone), the icon, the camera opening from "Take a photo", and the signature editor with a real signature photo.
+- The whole app at phone size. Step 2 "Business details" is very long (full sector checklist); say if you want it split into folding parts.
+- Read `docs/USER-GUIDE.md` and say if any wording should change for your agents and clients.
+- Still open from earlier: phase 13 real files, phase 14 real addresses, printed forms on real paper.

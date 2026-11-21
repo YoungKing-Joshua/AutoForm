@@ -308,9 +308,11 @@ function addAddressSuggestions(p: ReadPerson): void {
   const region = p.fields.region?.status === 'ok' ? p.fields.region.value : undefined;
   const district = p.fields.district?.value;
   const c = checkAgainstTyped(s, { ...(region ? { region } : {}), ...(district ? { district } : {}) });
-  const why = `Suggested from the digital address: ${s.note}`;
-  if (c.fill.region && !p.fields.region) p.fields.region = { key: 'region', value: c.fill.region, status: 'check', reason: why, raw: '' };
-  if (c.fill.district && !p.fields.district) p.fields.district = { key: 'district', value: c.fill.district, status: 'check', reason: why, raw: '' };
+  const list = s.source === 'official' ? 'official code list' : s.source === 'wikipedia' ? 'unofficial code list' : 'region letter only';
+  const regionWhy = `Suggested from the digital address (${s.code}, ${list}): please confirm`;
+  const districtWhy = `Suggested from the digital address (${s.code}, ${list}): districts have changed since 2017, so check the district`;
+  if (c.fill.region && !p.fields.region) p.fields.region = { key: 'region', value: c.fill.region, status: 'check', reason: regionWhy, raw: '' };
+  if (c.fill.district && !p.fields.district) p.fields.district = { key: 'district', value: c.fill.district, status: 'check', reason: districtWhy, raw: '' };
   if (c.mismatch) {
     for (const k of ['region', 'district'] as const) {
       const f = p.fields[k];

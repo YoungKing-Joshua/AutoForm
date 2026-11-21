@@ -12,6 +12,20 @@ npm test           # unit tests
 npm run build      # typecheck + production build (PWA)
 ```
 
+The plain-language guide for people using the app is [docs/USER-GUIDE.md](docs/USER-GUIDE.md).
+
+## Phone and offline check
+
+```bash
+npm run build
+npx vite preview --port 4173 --strictPort           # leave running
+node scripts/phone-check.mjs http://localhost:4173/ phone-check-output
+```
+
+`scripts/phone-check.mjs` drives headless Edge or Chrome at phone size (390×844, touch) through every screen, including the sample client, the signature editor and the paste review. Per screen it reports sideways overflow, tap targets under 44 px and text under 12 px, and saves a screenshot. It then checks the manifest and installability, that the service worker caches the app, the blank forms and the PDF worker, and that the app reloads and shows a PDF with the network off. Only the Advanced calibration tool is expected to show small controls (it is a desktop tool).
+
+App icons: `public/icon.svg` is the source; `node scripts/make-icons.mjs` renders the PNG, maskable and Apple home-screen icons from it.
+
 ## Rebuild from a bundled TXT
 
 ```bash
@@ -152,5 +166,7 @@ Under the form picker, *Print everything in one go* builds one PDF of the ticked
 Corporate secretary (M), corporate subscribers (R), trustees (S, T), the other-place-of-business and register-of-members blocks (G, H), witness (U), beneficial owner (V) and office-use boxes are left blank on purpose. Directors/subscribers beyond two need the ORC supplementary sheets. Emails longer than the 17 printed boxes are cut off and flagged: write the rest by hand.
 
 ## Signatures
+
+On a person's card, **Take a photo** (opens the camera on a phone) or **Choose a picture**. Before anything is saved, the app shows the picture **before** and **after** the background is removed. You can change the **background removal** (gentle keeps faint ink; strong removes grey shadows), **Turn** a sideways photo, and **Crop the edges** to cut away a pen, shadow or other writing. **Save signature** keeps the result; **Cancel** keeps the old one. The normal setting adapts to how bright the paper is, so a dim photo of grey-looking paper still cleans well.
 
 A signature photo is converted to dark ink on a transparent background and stored only in this browser. It is placed on the dotted lines (Form A: applicant; Form 3: directors, secretary, attestation blocks, subscribers). Untick "Include saved signatures" to sign everything by hand. Signature boxes can be moved in the Calibrate tool like any other field.

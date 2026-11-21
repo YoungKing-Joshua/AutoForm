@@ -158,7 +158,25 @@ textarea { font: inherit; }
 .roles { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 .choice.radio { flex-direction: row; align-items: center; gap: 10px; min-height: 52px; cursor: pointer; }
 .choice.radio.on { background: var(--green-soft); }
-.choice.radio input { width: 20px; height: 20px; min-height: 0; }
+.choice.radio input { flex: none; min-width: 0; width: 20px; height: 20px; min-height: 0; }
+/* a checkbox's whole label is the tap target: make it at least 44 px tall */
+label.chk { min-height: 44px; cursor: pointer; }
+@media (pointer: coarse) { .cal-key { padding: 10px 8px; } }
+.person > summary { min-height: 44px; }
+.step .num { font-size: 0.85rem; }
+.badge { font-size: 0.78rem; }
+/* ---- phase 15: signature editor ---- */
+.sig-editor { display: grid; gap: 10px; }
+.sig-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .sig-compare { grid-template-columns: 1fr; } }
+.sig-compare figure { margin: 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.sig-compare figcaption { font-size: 0.85rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+.sig-canvas { display: block; max-width: 100%; max-height: 200px; margin: 0 auto; }
+.sig-canvas.checker { background: repeating-conic-gradient(#eee 0 25%, #fff 0 50%) 0 0 / 12px 12px; }
+.sig-empty { font-size: 0.9rem; }
+.fld.slider { font-size: 0.9rem; color: var(--text); }
+.fld.slider input[type='range'] { width: 100%; min-height: 44px; }
+
 /* ---- phase 14: digital address hint ---- */
 .addr-hint { grid-column: 1 / -1; font-size: 0.88rem; background: var(--green-soft); border: 1px solid #bfdcc6; border-radius: 10px; padding: 8px 12px; }
 .addr-hint p { margin: 4px 0; }

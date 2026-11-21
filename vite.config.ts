@@ -7,7 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg'],
+      includeAssets: ['icon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'BizReg Filler',
         short_name: 'BizReg',
@@ -16,12 +16,18 @@ export default defineConfig({
         background_color: '#f6f7f5',
         display: 'standalone',
         start_url: '/',
-        icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
+        // PNG icons are made from icon.svg by scripts/make-icons.mjs (some phones ignore SVG icons).
+        icons: [
+          { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+          { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
       },
       workbox: {
         // Blank ORC PDFs are cached so the app works fully offline (used from Phase 2).
         // mjs: the pdf.js worker (reading PDFs, calibration) must be cached too, or PDFs fail offline.
-        globPatterns: ['**/*.{js,mjs,css,html,svg,pdf,json}'],
+        globPatterns: ['**/*.{js,mjs,css,html,svg,png,pdf,json}'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
       },
     }),
