@@ -58,3 +58,51 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 
 **Check by eye**
 - None.
+
+---
+
+## 2026-11-21: phase 11, redesign and sample client
+
+**Done**
+- New home screen (`src/features/home/HomePage.tsx`): Start a new client (name, then "A company" / "A sole proprietor"), a greyed-out "Paste details from WhatsApp, coming soon", Try a sample client, then the client list with a plain status ("Ready to print", "N things still needed", "Just started", "Printed, waiting to be filed", "Filed"), a Sample badge, search once there are more than 5 clients, and a backup reminder that links to Settings.
+- Sample clients (`src/db/samples.ts`): adds the existing sample company and sole proprietor, marked with a new optional `ClientDoc.sample` flag, and opens the company. Already-present samples are opened, never duplicated or overwritten. "Remove sample clients" deletes only samples and their signatures. Each sample's people get their own ids, because signatures are stored per person id and both samples used `p1`.
+- Client page (`ClientPage.tsx`) as four steps: 1 People involved, 2 Business details, 3 Check before printing, 4 Print, each with a "Done" or "N needed" marker. Step 3 lists what is still needed in everyday words, grouped by person (e.g. "Date of birth is missing"), with "worth checking" items folded away. Delete moved under "More" at the bottom.
+- Everyday wording (`src/domain/plainStatus.ts`) is display-only; `checkReadiness` is unchanged.
+- Settings screen (`src/features/settings/SettingsPage.tsx`): backup and restore, spreadsheet import, sample removal, and Advanced → Calibrate forms. The top tabs are gone. Screens have hash addresses (`src/lib/route.ts`) so the phone's back button works.
+- Print step: the duplicate readiness list was removed (step 3 shows it). Paper, output, shift, scale and the alignment sheet are folded into "Printer adjustment". Print warnings name the printed field instead of its internal key. The rendering and printing calls are unchanged; no mapping, form definition or engine file changed.
+- Styling: 16 px text, 44 px minimum touch targets, big action buttons, status pills, numbered steps, single column on phones.
+- `src/import/import.test.ts`: the spreadsheet-template test now has a 20 s time limit instead of the default 5 s. It took 5.0–5.5 s in the larger suite (loading exceljs cold) and timed out three runs in a row; it passes in about 4.7 s alone. What it checks is unchanged.
+- Tests added: `src/db/samples.test.ts` (5), `src/domain/plainStatus.test.ts` (10), `src/lib/route.test.ts` (2).
+- Updated the README (daily use, layout) and CLAUDE.md sections 1, 4, 5 and 10.
+
+**Assumptions**
+- "Paste details" is shown now as a disabled button so the home layout does not change in phase 12.
+- Sample clients live in the normal client list (marked "Sample") rather than in a separate demo mode.
+- A client's "N things still needed" counts readiness errors only; warnings are shown as "worth checking" on the client page.
+- The backup reminder ignores sample clients (it only appears once there is at least one real client).
+
+**Results**
+- Typecheck: pass.
+- Tests: 188/188 pass (23 files), after the time-limit change above. Before it: 187/188, with the template test timing out at 5,013–5,542 ms.
+- Build: pass (warning: chunks over 500 kB, as before).
+
+**Check by eye**
+- The whole new layout at phone width: home, new-client choice, client steps, Settings. I could not open a browser from this session, so I have not seen it rendered.
+- That checkboxes (signatures, forms in the pack) and the calibration tool's field list still look right after the touch-target change.
+- The everyday wording in step 3 for a half-filled client, e.g. a new company with one person added.
+
+---
+
+## 2026-11-21: committed phase 11
+
+**Done**
+- At the owner's request, committed the phase 11 changes listed in the previous entry.
+
+**Assumptions**
+- None.
+
+**Results**
+- No code changed since the previous entry (typecheck, 188/188 tests and build passed there).
+
+**Check by eye**
+- Still open from phase 11: the new layout at phone width, checkboxes and the calibration list, and the step 3 wording.

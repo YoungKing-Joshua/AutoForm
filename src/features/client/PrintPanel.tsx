@@ -113,6 +113,9 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
   }
 
   const safe = (doc.label || form.id).replace(/[^\w-]+/g, '_');
+  /** The printed field's everyday name instead of its internal key. */
+  const fieldLabel = (key: string, f = form) => f.keys.find((k) => k.key === key)?.label ?? key;
+  const formByTitle = (title: string) => available.find((f) => f.title === title) ?? form;
   const num = (k: 'offsetX' | 'offsetY' | 'scale', label: string, step: number) => (
     <label className="num">
       {label}
@@ -122,7 +125,7 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
 
   return (
     <section className="card">
-      <h3>Fill & print</h3>
+      {!readiness.ready && <p className="meta">Some details are still missing (see step 3). You can print a draft to look at.</p>}
       {available.length > 1 && (
         <label className="num">Form
           <select value={form.id} onChange={(e) => setFormId(e.target.value)}>
@@ -131,38 +134,6 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
         </label>
       )}
       {available.length <= 1 && <p className="meta">{form.title}</p>}
-      {readiness.ready ? (
-        <p className="ok">Everything the form requires is filled in.</p>
-      ) : (
-        <details>
-          <summary className="bad">{readiness.errors.length} required item(s) missing: you can still print a draft</summary>
-          <ul className="issues">
-            {readiness.errors.map((i, n) => (
-              <li key={n}>{i.who ? `${i.who}: ` : ''}{i.path.replace(/^registration\./, '')} · {i.message}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {readiness.warnings.length > 0 && (
-        <ul className="issues warn">
-          {readiness.warnings.map((i, n) => (<li key={n}>{i.who ? `${i.who}: ` : ''}{i.message}</li>))}
-        </ul>
-      )}
-      <div className="row">
-        <label className="num">Paper
-          <select value={settings.paper} onChange={(e) => patch({ paper: e.target.value as PrintSettings['paper'] })}>
-            <option value="a4">A4 (fit)</option><option value="letter">Letter</option><option value="original">Original size</option>
-          </select>
-        </label>
-        <label className="num">Output
-          <select value={settings.mode} onChange={(e) => patch({ mode: e.target.value as PrintSettings['mode'] })}>
-            <option value="merged">Form + text</option><option value="overlay">Text only (pre-printed form)</option>
-          </select>
-        </label>
-        {num('offsetX', 'Shift right (pt)', 0.5)}
-        {num('offsetY', 'Shift down (pt)', 0.5)}
-        {num('scale', 'Scale', 0.005)}
-      </div>
       <label className="chk">
         <input type="checkbox" checked={withSignatures} onChange={(e) => setWithSignatures(e.target.checked)} />
         Include saved signatures (leave off to sign every space by hand)
@@ -170,16 +141,34 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
       <div className="row">
         <button disabled={busy || !loaded} onClick={generate}>{busy ? 'Working…' : 'Preview'}</button>
         <button className="ghost" disabled={!bytes.current} onClick={() => bytes.current && download(bytes.current, `${safe}-${form.id}.pdf`)}>Download PDF</button>
-        <button className="ghost" onClick={async () => download(await makeAlignmentSheet(settings), 'alignment-sheet.pdf')}>Alignment sheet</button>
       </div>
-      <p className="meta">Print the alignment sheet at 100% / "actual size" first, hold it over a printed form against a light, and use the shift boxes until it lines up.</p>
+      <details className="sub">
+        <summary>Printer adjustment (for this form)</summary>
+        <div className="row">
+          <label className="num">Paper
+            <select value={settings.paper} onChange={(e) => patch({ paper: e.target.value as PrintSettings['paper'] })}>
+              <option value="a4">A4 (fit)</option><option value="letter">Letter</option><option value="original">Original size</option>
+            </select>
+          </label>
+          <label className="num">Output
+            <select value={settings.mode} onChange={(e) => patch({ mode: e.target.value as PrintSettings['mode'] })}>
+              <option value="merged">Form + text</option><option value="overlay">Text only (pre-printed form)</option>
+            </select>
+          </label>
+          {num('offsetX', 'Shift right (pt)', 0.5)}
+          {num('offsetY', 'Shift down (pt)', 0.5)}
+          {num('scale', 'Scale', 0.005)}
+        </div>
+        <button className="ghost" onClick={async () => download(await makeAlignmentSheet(settings), 'alignment-sheet.pdf')}>Alignment sheet</button>
+        <p className="meta">Print the alignment sheet at 100% / "actual size" first, hold it over a printed form against a light, and use the shift boxes until it lines up.</p>
+      </details>
       {copies > 1 && <p className="meta">{copies} copies in this PDF, one per person, in order.</p>}
       {signedCount && withSignatures && (
         <p className="meta">{signedCount.have} of {signedCount.of} signature spaces filled from saved signatures; the rest stay blank for a pen.</p>
       )}
       {error && <p className="bad">{error}</p>}
       {warnings.length > 0 && (
-        <ul className="issues warn">{warnings.map((w, n) => (<li key={n}>{w.copy ? `${w.copy} · ` : ''}{w.key}: {w.message}</li>))}</ul>
+        <ul className="issues warn">{warnings.map((w, n) => (<li key={n}>{w.copy ? `${w.copy} · ` : ''}{fieldLabel(w.key)}: {w.message}</li>))}</ul>
       )}
       {url && <iframe className="preview" title="Preview" src={url} />}
       {available.length > 1 && (
@@ -211,7 +200,7 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
               )}
               {withSignatures && <p className="meta">{pack.signed.have} of {pack.signed.of} signature spaces filled from saved signatures.</p>}
               {pack.warnings.length > 0 && (
-                <ul className="issues warn">{pack.warnings.map((w, n) => (<li key={n}>{w.form}{w.copy ? ` · ${w.copy}` : ''} · {w.key}: {w.message}</li>))}</ul>
+                <ul className="issues warn">{pack.warnings.map((w, n) => (<li key={n}>{w.form}{w.copy ? ` · ${w.copy}` : ''} · {fieldLabel(w.key, formByTitle(w.form))}: {w.message}</li>))}</ul>
               )}
               {packUrl && <iframe className="preview" title="Pack preview" src={packUrl} />}
             </>

@@ -12,7 +12,7 @@ The people using the finished app are **not technical**: registration agents and
 
 - Plain language everywhere. No developer words (keys, mapping, JSON, schema) in anything a user sees.
 - One obvious next action per screen. Large touch targets, readable text, clean and professional look, phone first.
-- Technical tools (calibration, import templates, backups, print settings) live under an "Advanced" or "Settings" area, never on the first screen. (Not yet true: "Calibrate forms" is still a top-level menu item next to Clients and Import; phase 11 moves it.)
+- Technical tools (calibration, import templates, backups, print settings) live under an "Advanced" or "Settings" area, never on the first screen. Since phase 11 they are under **Settings** (calibration under its "Advanced" heading); per-form printer shift/scale sit in a closed "Printer adjustment" section of the print step.
 - It must feel safe: the user can see what the app understood, correct it, and nothing is created or printed behind their back.
 
 ## 2. How the owner actually works
@@ -30,7 +30,7 @@ Vite 8, React 19, TypeScript 7 (strict), Zod 4, Dexie 4 (IndexedDB), pdf-lib (fi
 
 Typecheck and tests must pass before any task is called done.
 
-## 4. How we got here (phases 1 to 10, all done)
+## 4. How we got here (phases 1 to 11, all done)
 
 The project was built in phases, delivered as text bundles and unpacked into the repo. The bundles are kept in `previous phases/` (`phase1.txt` ... `phase10.txt`); to rebuild, run `node unpack.mjs "previous phases/phase1.txt" ... "previous phases/phase10.txt"` from the project folder, in order (later files overwrite earlier ones). The blank PDFs are not in the bundles. The project has been a git repository since the commit "baseline" (2026-11-21, after phase 10 and the 26A/26C page fix); from then on, git history, `docs/PROGRESS.md` and the README are the record. Grouping of the early phases is approximate.
 
@@ -41,20 +41,21 @@ The project was built in phases, delivered as text bundles and unpacked into the
 - **Beneficial ownership (phase 8):** BO1 and BO2, with owners worked out from shareholding against an editable threshold.
 - **Tax registration (phase 9):** the GRA TIN form, one per person without a TIN.
 - **Print pack (phase 10):** print several forms in one go, in filing order, with the page range of each form.
+- **Redesign and sample (phase 11):** home screen (start a client, paste placeholder, try a sample, client list with plain status), client page as four guided steps (people, business details, check before printing, print), Settings screen (backup, spreadsheet import, sample removal, Advanced → calibration). Screens are addressed by URL hash (`src/lib/route.ts`), no router library. Sample clients carry the optional `ClientDoc.sample` flag and get their own person ids (`src/db/samples.ts`). Everyday wording for readiness lives in `src/domain/plainStatus.ts` (display only; `checkReadiness` is unchanged). No mapping or printing logic changed.
 
 Lessons learned that matter for any future work:
 
 - Overflowing text and misread cell geometry were fixed by rendering and checking, never by guessing coordinates.
 - The TIN PDF's page box does not start at (0,0); the engine now embeds the crop box moved to the origin. Any new PDF can have the same quirk, so check it.
 - Some boxes need a letter (for example "P"), not a tick; those are modelled as one-column grids.
+- Signatures are keyed by person id across all clients, so person ids must be unique app-wide. The built-in samples in `src/forms/sample.ts` reuse `p1`..`p3`; `src/db/samples.ts` renames them per sample before storing.
 - The 26A and 26C blanks contain the form twice (page 2 is a copy of page 1), so they set `pages: [0]` and print one page per director. Check every new blank for duplicate or instruction pages.
 
-## 5. Where we are going (phases 11 to 16)
+## 5. Where we are going (phases 12 to 16)
 
-Direction, not a script. Detailed prompts are in `docs/prompt.md`.
+Direction, not a script. Detailed prompts are in `docs/prompt.md`. Phase 11 (redesign and sample) is done; see section 4.
 
-- **11. Redesign and sample:** professional, phone-friendly look and simple navigation, plus a one-tap "Try a sample client" so anyone can see a filled result immediately.
-- **12. Paste and understand:** paste a WhatsApp message, the app recognises the details, shows them for review and correction, then creates the client.
+- **12. Paste and understand:** the home screen already has a greyed-out "Paste details from WhatsApp" button to switch on; paste a WhatsApp message, the app recognises the details, shows them for review and correction, then creates the client.
 - **13. Documents:** the same reader for Word, text-based PDF, text and Excel files.
 - **14. Digital address help:** suggest region and district from a Ghana Post GPS code; an optional online lookup for town, which must fail gracefully.
 - **15. Polish:** phone testing, signature capture flow (photo, background removal, adjust), installability, a short plain-language user guide.
@@ -108,6 +109,8 @@ Inside the guardrails you are trusted to decide. Treat the roadmap as direction,
 - TIN form category defaults (self-employed for a sole proprietor, employee for a company) are assumptions.
 - Printed positions have been verified on screen but not yet confirmed on real paper.
 - Some forms and instruction pages are only partly exercised by real use.
+- Phase 11 layout has been built for phone width but not yet tried on a real phone (phase 15 does that).
+- The everyday wording in `src/domain/plainStatus.ts` covers the fields readiness checks today; a field it does not know shows the original message rather than a guess. New readiness rules should add their field name there.
 
 ## 11. Forms in `public/forms/`
 

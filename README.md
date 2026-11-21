@@ -48,7 +48,13 @@ src/engine/              the form-filling engine
   pdfRender.ts             pdf.js helpers for the calibration screen
   alignmentSheet.ts        one-page printer scale/offset check
 src/forms/               one folder per form: key list + values builder
+src/features/home/       home screen: start a client, try a sample, client list with plain status
+src/features/client/     the client page (four guided steps) and its editors
+src/features/settings/   backup, spreadsheet import, sample removal, calibration (Advanced)
 src/features/calibrate/  the "Calibrate forms" screen
+src/domain/plainStatus.ts  readiness and status in everyday words (display only; rules stay in readiness.ts)
+src/db/samples.ts        add / remove the sample clients
+src/lib/route.ts         screen addresses in the URL hash
 public/forms/            blank PDFs and their <form-id>.mapping.json
 ```
 
@@ -60,7 +66,7 @@ public/forms/            blank PDFs and their <form-id>.mapping.json
 
 ## Calibrating a form
 
-Open **Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
+Open **Settings → Advanced → Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
 
 ## Notes
 
@@ -69,14 +75,16 @@ Open **Calibrate forms**, pick a field on the right, then click the first box of
 
 ## Daily use
 
-1. **Import** tab: download the client template (.xlsx), send it to clients, import the filled file. Check the name split, then import. Or add a client by hand on the **Clients** tab.
-2. Open a client: add people, fill the business details (and, for Form 3, the company, directors, secretary, subscribers, auditor and shares), upload each person's signature photo.
-3. **Fill & print**: Preview, check the warnings, Download PDF, print on A4. Use the alignment sheet once per printer to set the shift/scale; it is remembered.
-4. **Export a backup** regularly: it includes clients, signatures and print settings. Clearing browser data erases everything.
+The home screen has three actions: **Start a new client** (name, then *A company* or *A sole proprietor*), **Paste details from WhatsApp** (coming in phase 12) and **Try a sample client**. Below them is the client list with a plain status for each client ("Ready to print", "3 things still needed", "Printed, waiting to be filed", "Filed"). Screens have their own addresses (`#/client/<id>`, `#/settings`), so the phone's back button works.
+
+1. **Try a sample client** adds a made-up company and sole proprietor (marked *Sample*) and opens the company. Tapping it again opens the existing samples; it never duplicates or overwrites them. **Remove sample clients** (home screen or Settings) deletes only the samples.
+2. Open a client. The page has four steps: **1 People involved** (add people, upload each signature photo), **2 Business details** (for a company also the directors, secretary, subscribers, auditor and shares), **3 Check before printing** (what is still needed, in everyday words, grouped by person; plus things worth checking) and **4 Print**.
+3. **Print**: Preview, check the warnings, Download PDF, print on A4. *Printer adjustment* (paper, output, shift, scale and the alignment sheet) is folded away under the print buttons; use the alignment sheet once per printer and the setting is remembered per form. Deleting a client is under **More** at the bottom of its page.
+4. **Settings** holds: **Save a backup** / **Restore from a backup** (do this regularly: it includes clients, signatures and print settings; clearing browser data erases everything), **Import clients from a spreadsheet** (download the template, send it to clients, import the filled file), sample removal, and under **Advanced**, **Calibrate forms**.
 
 ## Forms that go with Form 3
 
-The **Fill & print** panel of a company has a form picker (Form 3, 26A, 26B, 26C, BO1, BO2 and the TIN form; sole proprietors get Form A and the TIN form). Forms for directors are printed once per director: 26A and 26C come out as one PDF with one page per director, in the order of Director 1, Director 2. 26B is for the secretary. Set the *Signing place* and *Signing date* in the company details to fill the date lines and "Declared at"; leave them empty to write them by hand. On 26C the printed year "2020" is always covered with the signing year (this year when no date is set).
+The **Print** step of a company has a form picker (Form 3, 26A, 26B, 26C, BO1, BO2 and the TIN form; sole proprietors get Form A and the TIN form). Forms for directors are printed once per director: 26A and 26C come out as one PDF with one page per director, in the order of Director 1, Director 2. 26B is for the secretary. Set the *Signing place* and *Signing date* in the company details to fill the date lines and "Declared at"; leave them empty to write them by hand. On 26C the printed year "2020" is always covered with the signing year (this year when no date is set).
 
 ## Beneficial ownership (BO1 and BO2)
 

@@ -18,6 +18,8 @@ export interface ClientDoc {
   people: PersonDraft[];
   registration: DeepPartial<RegistrationInput>;
   notes?: string;
+  /** A made-up client added by "Try a sample client". Older saved clients simply lack it. */
+  sample?: boolean;
   createdAt: number;
   updatedAt: number;
 }

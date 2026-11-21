@@ -88,7 +88,7 @@ describe('xlsx template round trip', () => {
     expect(t.ignoredHeaders).toEqual([]);
     expect(t.rows).toHaveLength(1); // the grey example row
     expect(t.rows[0]!.issues).toEqual([]);
-  });
+  }, 20_000); // loading exceljs cold takes ~5 s when the whole suite runs in parallel
 });
 
 describe('commitRows', () => {
