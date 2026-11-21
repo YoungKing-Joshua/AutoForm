@@ -19,7 +19,7 @@ function download(bytes: Uint8Array, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function PrintPanel({ doc }: { doc: ClientDoc }) {
+export function PrintPanel({ doc, autoPack = false }: { doc: ClientDoc; autoPack?: boolean }) {
   const available = formsFor(doc.kind);
   const [formId, setFormId] = useState(available[0]?.id);
   const form = available.find((f) => f.id === formId) ?? available[0];
@@ -44,6 +44,22 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
     bytes.current = undefined;
     void loadPrintSettings(form.id).then((s) => { setSettings(s); setLoaded(true); });
   }, [form?.id]);
+
+  // (All state is declared before the early return below, as React requires.)
+  const [packOn, setPackOn] = useState<Record<string, boolean>>({});
+  const [pack, setPack] = useState<PackResult>();
+  const [packUrl, setPackUrl] = useState<string>();
+  const [packErr, setPackErr] = useState<string>();
+  const [packBusy, setPackBusy] = useState(false);
+  const chosen = available.filter((f) => packOn[f.id] !== false);
+
+  // Arriving from "See the printouts": put the whole pack together straight away.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoPack || autoStarted.current || available.length === 0) return;
+    autoStarted.current = true;
+    void buildPack();
+  }, [autoPack]);
 
   if (!form) return <section className="card"><h3>Print</h3><p className="meta">No forms for this registration.</p></section>;
 
@@ -76,13 +92,6 @@ export function PrintPanel({ doc }: { doc: ClientDoc }) {
       setBusy(false);
     }
   }
-
-  const [packOn, setPackOn] = useState<Record<string, boolean>>({});
-  const [pack, setPack] = useState<PackResult>();
-  const [packUrl, setPackUrl] = useState<string>();
-  const [packErr, setPackErr] = useState<string>();
-  const [packBusy, setPackBusy] = useState(false);
-  const chosen = available.filter((f) => packOn[f.id] !== false);
 
   async function buildPack() {
     setPackBusy(true);

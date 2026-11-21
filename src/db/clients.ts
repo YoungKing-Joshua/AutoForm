@@ -26,7 +26,8 @@ export async function createClient(kind: RegistrationKind, label: string): Promi
     kind,
     status: 'draft',
     people: [],
-    registration: { kind } as DeepPartial<RegistrationInput>,
+    // A company is always "limited by shares" (the only kind the app fills); nothing else on screen sets it.
+    registration: (kind === 'company' ? { kind, companyType: 'shares' } : { kind }) as DeepPartial<RegistrationInput>,
     createdAt: now,
     updatedAt: now,
   };

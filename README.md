@@ -62,7 +62,13 @@ src/engine/              the form-filling engine
   pdfRender.ts             pdf.js helpers for the calibration screen
   alignmentSheet.ts        one-page printer scale/offset check
 src/forms/               one folder per form: key list + values builder
-src/features/home/       home screen: start a client, try a sample, client list with plain status
+src/features/site/       site layout (header, phone tab bar, footer) and the official links (official.ts)
+src/features/home/       home hub: hero, recent work, how it works, which type, official links
+src/features/clients/    Your work: saved clients, start from scratch, samples
+src/features/templates/  details templates to copy, share or download
+src/features/guide/      plain-language guides (sourced from the ORC's pages)
+src/features/icons.tsx   inline SVG icons (no icon library)
+src/import/templates.ts  the details templates; attention.ts = the summary after reading
 src/features/client/     the client page (four guided steps) and its editors
 src/features/settings/   backup, spreadsheet import, sample removal, calibration (Advanced)
 src/features/paste/      paste a message, check what was read, create the client
@@ -95,16 +101,28 @@ Open **Settings → Advanced → Calibrate forms**, pick a field on the right, t
 
 ## Daily use
 
-The home screen has three actions: **Start a new client** (name, then *A company* or *A sole proprietor*), **Paste details or add a file** (see below) and **Try a sample client**. Below them is the client list with a plain status for each client ("Ready to print", "3 things still needed", "Printed, waiting to be filed", "Filed"). Screens have their own addresses (`#/client/<id>`, `#/settings`), so the phone's back button works.
+The app is a small website. Navigation: a header on wide screens and a tab bar on phones with **Home**, **Fill forms**, **Templates**, **Your work** and **Guides**, plus Settings (gear icon). Every page has its own address (`#/`, `#/paste`, `#/templates`, `#/clients`, `#/guide`, `#/guide/sole`, `#/guide/company`, `#/client/<id>`, `#/client/<id>/print`, `#/settings`), so the phone's back button works.
 
-1. **Try a sample client** adds a made-up company and sole proprietor (marked *Sample*) and opens the company. Tapping it again opens the existing samples; it never duplicates or overwrites them. **Remove sample clients** (home screen or Settings) deletes only the samples.
+- **Home** (hub): a hero with the two main actions, **Paste details or add a file** and **Get a template**; *Pick up where you left off* (the three most recent clients, for people coming back); how it works; which type of business (sole proprietor, company limited by shares, and links to the ORC for the other types); links to the official forms.
+- **Templates**: the company and sole proprietor details templates (`src/import/templates.ts`) to **Copy**, **Share on WhatsApp** or **Download**. Only the empty template leaves the device. They ask for everything the forms need (tested).
+- **Your work**: every client saved on this device, newest first, with a plain status ("Ready to print", "3 things still needed", "Printed, waiting to be filed", "Filed"); search; **Start from scratch**; **Try a sample client**.
+- **Guides**: how registration works, the sole proprietor and company guides. Written only from the Office of the Registrar of Companies' own pages, with the source and date under each section; fees and waiting times are not stated, only linked.
+
+1. **Try a sample client** (Your work) adds a made-up company and sole proprietor (marked *Sample*) and opens the company. Tapping it again opens the existing samples; it never duplicates or overwrites them. **Remove sample clients** (Your work or Settings) deletes only the samples.
 2. Open a client. The page has four steps: **1 People involved** (add people, upload each signature photo), **2 Business details** (for a company also the directors, secretary, subscribers, auditor and shares), **3 Check before printing** (what is still needed, in everyday words, grouped by person; plus things worth checking) and **4 Print**.
 3. **Print**: Preview, check the warnings, Download PDF, print on A4. *Printer adjustment* (paper, output, shift, scale and the alignment sheet) is folded away under the print buttons; use the alignment sheet once per printer and the setting is remembered per form. Deleting a client is under **More** at the bottom of its page.
 4. **Settings** holds: **Save a backup** / **Restore from a backup** (do this regularly: it includes clients, signatures and print settings; clearing browser data erases everything), **Import clients from a spreadsheet** (download the template, send it to clients, import the filled file), sample removal, and under **Advanced**, **Calibrate forms**.
 
 ## Paste details or add a file
 
-**Paste details or add a file** on the home screen takes a client's message (or several pasted together, including forwards with the `[date time] Name:` header) and reads it with fixed rules, offline. Nothing is saved until you tap **Create client**.
+**Paste details or add a file** takes a client's message or filled template (or several messages pasted together, including forwards with the `[date time] Name:` header) and reads it with fixed rules, offline.
+
+After reading, a **summary** comes first (`src/import/attention.ts`): **Everything looks good** or **"N things to check"**, with what was read in one line, the things to look at first (values that look wrong, lines not understood, duplicates, a guessed type), then **Not in the message yet**: what the forms still need, from the same readiness check the client page uses, run on the unsaved draft. Two choices:
+
+- **See the printouts** saves the client as a draft (in Your work) and opens its print step, which builds the whole pack straight away.
+- **Review or edit details** shows every value for editing, with anything that needs a look at the top of each section.
+
+Nothing is saved until **See the printouts**.
 
 - It understands labels however they are written (`Full Name:`, `Full Name-`, `Telephone Number  0…`, `Ghana Card Number (Ghana National ID): …`, `P. O BOX`, `HOUSE/BUILDING/FLAT`), with `*`/`•` bullets, *bold* marks and emojis. The headings and instructions of the details-request template are skipped. A label with nothing after it takes the next line, marked for checking.
 - Each repeated detail (a second "Full Name", or a new forwarded message) starts the next person. Business details given in several messages are merged; if they disagree, that is flagged.

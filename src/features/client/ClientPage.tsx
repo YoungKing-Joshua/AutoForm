@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { addPerson, deleteClient, getClient, patchClient, removePerson } from '../../db/clients';
 import { countUnder, groupByWho, stepOf, things } from '../../domain/plainStatus';
 import { checkReadiness, type Issue } from '../../domain/readiness';
+import { href } from '../../lib/route';
 import { BackLink, SampleBadge, Step } from '../ui';
 import { CompanyEditor } from './CompanyEditor';
 import { PersonEditor } from './PersonEditor';
@@ -15,13 +17,19 @@ function StepStatus({ errors }: { errors: Issue[] }) {
     : <span className="status todo">{things(errors.length)} needed</span>;
 }
 
-export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
+export function ClientPage({ id, onBack, openPrint = false }: { id: string; onBack: () => void; openPrint?: boolean }) {
   const doc = useLiveQuery(() => getClient(id), [id], null);
+  // Arriving from "See the printouts": scroll to the print step once the page is there.
+  useEffect(() => {
+    if (!openPrint || !doc) return;
+    const t = setTimeout(() => document.getElementById('print-step')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+    return () => clearTimeout(t);
+  }, [openPrint, !!doc]);
   if (doc === null) return <p className="meta">Loading…</p>;
   if (!doc) {
     return (
       <>
-        <BackLink to={{ page: 'home' }} label="All clients" />
+        <BackLink to={{ page: 'clients' }} label="Your work" />
         <p className="empty">This client is no longer on this device.</p>
       </>
     );
@@ -56,7 +64,7 @@ export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
 
   return (
     <>
-      <BackLink to={{ page: 'home' }} label="All clients" />
+      <BackLink to={{ page: 'clients' }} label="Your work" />
       <div className="client-head">
         <label className="fld big-fld">
           <span>Client name {doc.sample && <SampleBadge />}</span>
@@ -123,8 +131,9 @@ export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
         )}
       </Step>
 
-      <Step n={4} title="Print">
-        <PrintPanel doc={doc} />
+      <Step n={4} title="Print" id="print-step">
+        {openPrint && <p className="notice good-notice">Saved in <a href={href({ page: 'clients' })}>Your work</a> as a draft. Your printouts are being put together below.</p>}
+        <PrintPanel doc={doc} autoPack={openPrint} />
       </Step>
 
       <details className="more">

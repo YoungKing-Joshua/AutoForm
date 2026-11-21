@@ -27,7 +27,8 @@ export default defineConfig({
       workbox: {
         // Blank ORC PDFs are cached so the app works fully offline (used from Phase 2).
         // mjs: the pdf.js worker (reading PDFs, calibration) must be cached too, or PDFs fail offline.
-        globPatterns: ['**/*.{js,mjs,css,html,svg,png,pdf,json}'],
+        // woff2: the bundled fonts.
+        globPatterns: ['**/*.{js,mjs,css,html,svg,png,pdf,json,woff2}'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
       },
     }),

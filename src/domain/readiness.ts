@@ -65,7 +65,8 @@ export function checkReadiness(doc: ClientDoc): Readiness {
   const roles = collectRoles(doc, reg);
 
   // 1. Registration fields
-  const parsed = registrationSchema.safeParse({ ...doc.registration, kind: doc.kind });
+  // Companies saved before "companyType" was set on creation lack it; the app only fills companies limited by shares.
+  const parsed = registrationSchema.safeParse({ ...(doc.kind === 'company' ? { companyType: 'shares' } : {}), ...doc.registration, kind: doc.kind });
   if (!parsed.success) errors.push(...fromZod('registration', parsed.error));
 
   // 2. Every referenced person exists and is complete

@@ -428,3 +428,37 @@ git log --all --oneline -- src/import/fixtures/sole-labelled-form.txt
 
 **Check by eye**
 - Run the history clean-up above (or tell me to), then the check command, which should print nothing.
+
+---
+
+## 2026-11-21: site redesign, templates and the quick paste flow
+
+**Done**
+- A small website with a visual identity: a warm palette (forest, clay and sun on paper), bundled Fraunces and Figtree fonts (npm, OFL, cached offline), inline SVG icons and a hero illustration, light motion that switches off for reduced-motion users, a header and a phone tab bar.
+- Pages: Home hub (Paste details or add a file / Get a template, Pick up where you left off, How it works, Which type, official links), Your work, Templates (copy / WhatsApp / download), Guides (how it works, sole proprietor, company). The client page opens straight at the printouts (#/client/<id>/print).
+- Paste flow: after reading, a summary ("Everything looks good" / "N things to check"; attention items first, then "Not in the message yet" from readiness on the unsaved draft) with "See the printouts" (saves the draft, opens the print step, builds the whole pack) and "Review or edit details" (attention-first fields).
+- Templates ask for everything the forms need. The reader understands every template label (about 40 new fields), and `templates.test.ts` proves a filled template gives zero readiness errors and no missing TIN-form details.
+- Fixes found on the way: a company's `companyType` was never set, so every company made by hand had an error nobody could fix (now set on creation, and assumed in readiness for older companies). A P.O. Box only becomes a postal address with its type, town and region. "NONE" is kept for other directorships. The sector word "mine" was removed (it matched "minerals"). An empty paste no longer says "Everything looks good". A split name shows as one note instead of three. PrintPanel's state was moved above its early return (rules of hooks).
+- CLAUDE.md: the site and privacy rules (section 1), the redesign (section 4), "Future ideas, do not build yet" (section 5), new open assumptions (section 10). README and USER-GUIDE updated.
+
+**Sources for the guide content (read 2026-11-21)**
+- https://orc.gov.gh/ : the list of services, "statutory body entrusted with the registration of all types of businesses", the office inside the RGD premises. Read.
+- https://www.orc.gov.gh/forms.php : the forms list ("Private Limited Company (Pack of Forms including Form 3)", the sole proprietorship form, Form 26A/B/C, BO1/BO2, TIN forms). Read.
+- https://orc.gov.gh/service-business-registration.php : sole proprietorship description and steps (name search, Form A, counter, fee at the in-house bank, certificate and certified copy, yearly renewal). Read.
+- https://orc.gov.gh/service-incorporation-of-company-limited-by-shares.php : describes a PUBLIC company limited by shares (Form 3C, at least two directors, statutory declarations and consents, secretary consent, auditor consent, stated capital, beneficial ownership, annual returns). Read; the guide says it is the public-company page.
+- UNVERIFIED / not read: the older ORC private-company page (returns the home page); the data.gov.gh pamphlets (connection refused); the other ORC service pages (linked as the home page lists them, not opened). Fees and timelines are not stated anywhere (third-party sources disagree).
+
+**Assumptions**
+- Roles in a template are pre-ticked from each person's own "Role:" answer (explicit); messages without it still tick nothing.
+- "See the printouts" is the explicit choice that saves the draft (it replaces "Create client").
+
+**Results**
+- Typecheck: pass. Tests: 316/316 (30 files), plus the new name-merge test (4/4 in attention.test.ts after it). Build: pass (39 cached files).
+- Phone check (production build): every page has no overflow and no text under 12 px. Tap targets pass everywhere except the Advanced calibration tool (and one in-sentence link, fixed after the run, not re-run). "See the printouts" built the pack. Install and offline pass.
+- No third-party script, style or font in the built page; the only fetches are same-origin (forms and mappings). No client-message detail in any changed file.
+- Before and after screenshots are in the session scratchpad (before-after folder, compare-*.png).
+
+**Check by eye**
+- The new look on your phone, and the wording of the guides and templates.
+- Send a template to a real client and paste it back.
+- Not re-run after the last small fixes: the phone check (in-sentence link and button layout) and the full test suite (only attention.test.ts was re-run after the name merge). Run `npm test` before relying on this.

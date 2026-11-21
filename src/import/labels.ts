@@ -4,7 +4,16 @@ import { COLUMN_SPELLINGS, normHeader, type ColumnKey } from './columns';
 export type LabelKey =
   | ColumnKey
   | 'firstName' | 'middleName' | 'lastName'
-  | 'activityDescription' | 'ownership' | 'partRented' | 'revenueEnvisaged' | 'employeesEnvisaged';
+  | 'activityDescription' | 'ownership' | 'partRented' | 'revenueEnvisaged' | 'employeesEnvisaged'
+  // asked by the details templates (templates.ts)
+  | 'roles' | 'sharesToTake' | 'considerationCash' | 'otherDirectorships' | 'secretaryQualification'
+  | 'workHouseNo' | 'workStreet' | 'workCity' | 'workDistrict' | 'workRegion' | 'workDigitalAddress'
+  | 'maritalStatus' | 'birthRegion' | 'birthDistrict' | 'idIssueDate' | 'idExpiryDate'
+  | 'sectors' | 'commencementDate' | 'officeHouseNo' | 'officeStreet' | 'officeLandmark' | 'officeCity' | 'officeDistrict'
+  | 'officeRegion' | 'principalSame' | 'contactEmail' | 'contactPhone' | 'bop' | 'postalTown' | 'postalRegion'
+  | 'constitution' | 'authorisedShares' | 'statedCapital'
+  | 'auditorName' | 'auditorPhone' | 'auditorHouseNo' | 'auditorStreet' | 'auditorCity' | 'auditorDistrict' | 'auditorRegion'
+  | 'auditorDigitalAddress' | 'presenterName' | 'presenterTin';
 
 interface Extra {
   key: LabelKey;
@@ -34,8 +43,56 @@ const EXTRA: Extra[] = [
   { key: 'revenueEnvisaged', spellings: ['revenueenvisaged', 'expectedrevenue', 'revenue', 'annualrevenue', 'turnover', 'expectedturnover', 'annualturnover'] },
   {
     key: 'employeesEnvisaged',
-    spellings: ['noofemployeesenvisaged', 'numberofemployeesenvisaged', 'employeesenvisaged', 'noofemployees', 'numberofemployees', 'employees', 'staff'],
+    spellings: ['noofemployeesenvisaged', 'numberofemployeesenvisaged', 'employeesenvisaged', 'noofemployees', 'numberofemployees', 'employees', 'staff', 'expectednumberofemployees'],
   },
+  // ---- labels used by the details templates (templates.ts); every template label must be listed here ----
+  { key: 'houseNo', spellings: ['housenumberorbuilding'] },
+  { key: 'city', spellings: ['cityortown'] },
+  { key: 'revenueEnvisaged', spellings: ['expectedyearlyrevenue', 'yearlyrevenue'] },
+  { key: 'roles', spellings: ['role', 'roles', 'roleinthecompany', 'position'] },
+  { key: 'sharesToTake', spellings: ['numberofsharestotake', 'sharestotake', 'sharestaken'] },
+  { key: 'considerationCash', spellings: ['amountpaidfortheshares', 'amountpaidforshares', 'cashpaidforshares'] },
+  { key: 'otherDirectorships', spellings: ['otherdirectorships', 'otherdirectorship'] },
+  { key: 'secretaryQualification', spellings: ['secretaryqualification', 'secretarysqualification', 'qualification'] },
+  { key: 'workHouseNo', spellings: ['workhousenumberorbuilding', 'workhouse'] },
+  { key: 'workStreet', spellings: ['workstreet'] },
+  { key: 'workCity', spellings: ['workcityortown', 'workcity', 'worktown'] },
+  { key: 'workDistrict', spellings: ['workdistrict'] },
+  { key: 'workRegion', spellings: ['workregion'] },
+  { key: 'workDigitalAddress', spellings: ['workdigitaladdress', 'digitaladdresswork'] },
+  { key: 'maritalStatus', spellings: ['maritalstatus'] },
+  { key: 'birthRegion', spellings: ['regionofbirth', 'birthregion'] },
+  { key: 'birthDistrict', spellings: ['districtofbirth', 'birthdistrict'] },
+  { key: 'idIssueDate', spellings: ['ghanacardissuedate', 'issuedate', 'dateofissue'] },
+  { key: 'idExpiryDate', spellings: ['ghanacardexpirydate', 'expirydate', 'dateofexpiry'] },
+  { key: 'sectors', spellings: ['businesssectors', 'businesssector', 'sectors', 'sector'] },
+  { key: 'commencementDate', spellings: ['datethebusinessstarts', 'commencementdate', 'dateofcommencement', 'startdate'] },
+  { key: 'officeHouseNo', spellings: ['businesshousenumberorbuilding'] },
+  { key: 'officeStreet', spellings: ['businessstreet'] },
+  { key: 'officeLandmark', spellings: ['businesslandmark'] },
+  { key: 'officeCity', spellings: ['businesscityortown', 'businesscity', 'businesstown'] },
+  { key: 'officeDistrict', spellings: ['businessdistrict'] },
+  { key: 'officeRegion', spellings: ['businessregion'] },
+  { key: 'principalSame', spellings: ['isthemainplaceofbusinessatthisaddress', 'mainplaceofbusinesssame'] },
+  { key: 'partRented', spellings: ['ifowneroccupiedispartofitrented'] },
+  { key: 'contactEmail', spellings: ['businessemail', 'businessemailaddress', 'companyemail'] },
+  { key: 'contactPhone', spellings: ['businessphone', 'businessphonenumber', 'companyphone'] },
+  { key: 'bop', spellings: ['businessoperatingpermit', 'bop'] },
+  { key: 'postalTown', spellings: ['poboxtown', 'boxtown', 'postaltown'] },
+  { key: 'postalRegion', spellings: ['poboxregion', 'boxregion', 'postalregion'] },
+  { key: 'constitution', spellings: ['constitution'] },
+  { key: 'authorisedShares', spellings: ['totalnumberofshares', 'authorisedshares', 'authorizedshares'] },
+  { key: 'statedCapital', spellings: ['statedcapital'] },
+  { key: 'auditorName', spellings: ['auditorfirmname', 'auditorname', 'auditor'] },
+  { key: 'auditorPhone', spellings: ['auditorphone', 'auditormobile'] },
+  { key: 'auditorHouseNo', spellings: ['auditorhousenumberorbuilding'] },
+  { key: 'auditorStreet', spellings: ['auditorstreet'] },
+  { key: 'auditorCity', spellings: ['auditorcityortown', 'auditorcity'] },
+  { key: 'auditorDistrict', spellings: ['auditordistrict'] },
+  { key: 'auditorRegion', spellings: ['auditorregion'] },
+  { key: 'auditorDigitalAddress', spellings: ['auditordigitaladdress'] },
+  { key: 'presenterName', spellings: ['presentersname', 'presentername'] },
+  { key: 'presenterTin', spellings: ['presenterstin', 'presentertin'] },
 ];
 
 const SPELLINGS = new Map<string, { key: LabelKey; note?: string }>();
@@ -70,8 +127,9 @@ export function matchLabel(line: string): LabelMatch | undefined {
   }
   if (!best) return undefined;
   let rest = line.slice(best.end);
-  // A bracketed explanation right after the label belongs to it: "(Ghana National ID)", "(Tax Identification Number)".
-  rest = rest.replace(/^\s*\)/, '').replace(/^\s*\([^)\d]*\)/, '');
-  rest = rest.replace(/^[\s:：\-–—=?.)]+/, '').trim();
+  // A bracketed explanation right after the label belongs to it: "(Ghana National ID)", "(Tax Identification Number)",
+  // also after a question mark: "...at this address? (Yes or No): Yes". Separators and brackets may come in any order.
+  for (let i = 0; i < 3; i++) rest = rest.replace(/^[\s:：\-–—=?.)]+/, '').replace(/^\([^)\d]*\)/, '');
+  rest = rest.trim();
   return { key: best.key, ...(best.note ? { note: best.note } : {}), value: rest };
 }

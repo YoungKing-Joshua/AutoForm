@@ -2,8 +2,11 @@ import { checkAgainstTyped, suggestFromDigitalAddress } from '../domain/digitalA
 import { clean } from '../lib/format';
 import { splitFullName } from '../lib/names';
 import { digitalAddress, email, ghanaCard, normalizeDigitalAddress, normalizeGhanaCard, normalizePhone, normalizeTin, phone, tin } from '../schema/common';
-import { OWNERSHIP, type RegistrationKind } from '../schema/registration';
+import { SECTORS } from '../schema/business';
+import { MARITAL_STATUSES } from '../schema/person';
+import { OWNERSHIP, SECRETARY_QUALIFICATIONS, type RegistrationKind } from '../schema/registration';
 import { matchLabel, type LabelKey } from './labels';
+import { TEMPLATE_HEADINGS } from './templates';
 import { parseDate, parseGender, parseRegion, parseTitle } from './parse';
 
 /**
@@ -15,10 +18,20 @@ import { parseDate, parseGender, parseRegion, parseTitle } from './parse';
 export type PersonKey =
   | 'title' | 'firstName' | 'middleName' | 'lastName' | 'gender' | 'dob' | 'placeOfBirth' | 'nationality' | 'occupation'
   | 'ghanaCard' | 'tin' | 'mobile1' | 'mobile2' | 'email' | 'mothersFullName'
-  | 'houseNo' | 'landmark' | 'streetName' | 'city' | 'district' | 'region' | 'digitalAddress' | 'boxNumber';
+  | 'houseNo' | 'landmark' | 'streetName' | 'city' | 'district' | 'region' | 'digitalAddress' | 'boxNumber'
+  // asked by the details templates (templates.ts)
+  | 'roles' | 'sharesToTake' | 'considerationCash' | 'otherDirectorships' | 'secretaryQualification'
+  | 'workHouseNo' | 'workStreet' | 'workCity' | 'workDistrict' | 'workRegion' | 'workDigitalAddress'
+  | 'maritalStatus' | 'birthRegion' | 'birthDistrict' | 'idIssueDate' | 'idExpiryDate';
 export type BusinessKey =
   | 'businessName' | 'activityDescription' | 'businessDigitalAddress' | 'ownership' | 'partRented'
-  | 'revenueEnvisaged' | 'employeesEnvisaged';
+  | 'revenueEnvisaged' | 'employeesEnvisaged'
+  // asked by the details templates (templates.ts)
+  | 'sectors' | 'commencementDate' | 'officeHouseNo' | 'officeStreet' | 'officeLandmark' | 'officeCity' | 'officeDistrict'
+  | 'officeRegion' | 'principalSame' | 'contactEmail' | 'contactPhone' | 'bop' | 'postalTown' | 'postalRegion'
+  | 'constitution' | 'authorisedShares' | 'statedCapital'
+  | 'auditorName' | 'auditorPhone' | 'auditorHouseNo' | 'auditorStreet' | 'auditorCity' | 'auditorDistrict' | 'auditorRegion'
+  | 'auditorDigitalAddress' | 'presenterName' | 'presenterTin';
 export type FieldKey = PersonKey | BusinessKey;
 
 export type FieldStatus = 'ok' | 'check' | 'invalid';
@@ -63,16 +76,38 @@ export const FIELD_LABELS: Record<FieldKey, string> = {
   businessName: 'Business name', activityDescription: 'Business activities', businessDigitalAddress: 'Business digital address',
   ownership: 'Ownership of the premises', partRented: 'Part of the premises rented', revenueEnvisaged: 'Expected revenue (GHS)',
   employeesEnvisaged: 'Expected number of employees',
+  roles: 'Role', sharesToTake: 'Number of shares to take', considerationCash: 'Amount paid for the shares (GHS)',
+  otherDirectorships: 'Other directorships', secretaryQualification: "Secretary's qualification",
+  workHouseNo: 'Work address: house or building', workStreet: 'Work address: street', workCity: 'Work address: city or town',
+  workDistrict: 'Work address: district', workRegion: 'Work address: region', workDigitalAddress: 'Work address: digital address',
+  maritalStatus: 'Marital status', birthRegion: 'Region of birth', birthDistrict: 'District of birth',
+  idIssueDate: 'Ghana Card issue date', idExpiryDate: 'Ghana Card expiry date',
+  sectors: 'Business sector(s)', commencementDate: 'Date the business starts',
+  officeHouseNo: 'Business address: house or building', officeStreet: 'Business address: street', officeLandmark: 'Business address: landmark',
+  officeCity: 'Business address: city or town', officeDistrict: 'Business address: district', officeRegion: 'Business address: region',
+  principalSame: 'Main place of business is the business address', contactEmail: 'Business email', contactPhone: 'Business phone',
+  bop: 'Business operating permit', postalTown: 'P.O. Box town', postalRegion: 'P.O. Box region', constitution: 'Constitution', authorisedShares: 'Number of shares', statedCapital: 'Stated capital (GHS)',
+  auditorName: 'Auditor: firm name', auditorPhone: 'Auditor: phone', auditorHouseNo: 'Auditor: house or building', auditorStreet: 'Auditor: street',
+  auditorCity: 'Auditor: city or town', auditorDistrict: 'Auditor: district', auditorRegion: 'Auditor: region',
+  auditorDigitalAddress: 'Auditor: digital address', presenterName: 'Presented by: name', presenterTin: 'Presented by: TIN',
 };
 
-/** Display order on the review screen. */
+/** Display order on the review screen ("roles" is shown as tick boxes instead). */
 export const PERSON_KEYS: PersonKey[] = [
   'title', 'firstName', 'middleName', 'lastName', 'gender', 'dob', 'placeOfBirth', 'nationality', 'occupation',
   'ghanaCard', 'tin', 'mobile1', 'mobile2', 'email', 'mothersFullName',
   'houseNo', 'streetName', 'landmark', 'city', 'district', 'region', 'digitalAddress', 'boxNumber',
+  'sharesToTake', 'considerationCash', 'secretaryQualification', 'otherDirectorships',
+  'workHouseNo', 'workStreet', 'workCity', 'workDistrict', 'workRegion', 'workDigitalAddress',
+  'maritalStatus', 'birthRegion', 'birthDistrict', 'idIssueDate', 'idExpiryDate',
 ];
 export const BUSINESS_KEYS: BusinessKey[] = [
-  'businessName', 'activityDescription', 'businessDigitalAddress', 'ownership', 'partRented', 'revenueEnvisaged', 'employeesEnvisaged',
+  'businessName', 'activityDescription', 'sectors', 'commencementDate',
+  'officeHouseNo', 'officeStreet', 'officeLandmark', 'officeCity', 'officeDistrict', 'officeRegion', 'businessDigitalAddress',
+  'ownership', 'partRented', 'principalSame', 'contactEmail', 'contactPhone', 'postalTown', 'postalRegion', 'revenueEnvisaged', 'employeesEnvisaged', 'bop',
+  'constitution', 'authorisedShares', 'statedCapital',
+  'auditorName', 'auditorPhone', 'auditorHouseNo', 'auditorStreet', 'auditorCity', 'auditorDistrict', 'auditorRegion', 'auditorDigitalAddress',
+  'presenterName', 'presenterTin',
 ];
 const BUSINESS = new Set<string>(BUSINESS_KEYS);
 const ADDRESS = new Set<string>(['houseNo', 'landmark', 'streetName', 'city', 'district', 'region', 'digitalAddress']);
@@ -120,7 +155,10 @@ const TEMPLATE_PREFIX = [
 function isTemplateLine(text: string): boolean {
   const s = squash(text);
   if (!s) return false;
-  if (TEMPLATE_EXACT.has(s)) return true;
+  if (TEMPLATE_EXACT.has(s) || TEMPLATE_HEADINGS.includes(s)) return true;
+  // our own templates: "PERSON 2" headings and instructions written wholly in brackets
+  if (/^person\d*$/.test(s)) return true;
+  if (/^\(.*\)$/.test(text.trim())) return true;
   return TEMPLATE_PREFIX.some((p) => s.startsWith(p) || (s.length >= 16 && p.startsWith(s)));
 }
 
@@ -162,6 +200,68 @@ function digitalReason(v: string): string {
   return 'Should look like GA-143-6447';
 }
 
+/** Everyday words that point to each sector tick-box on Forms A and 3 (matched at the start of a word). */
+const SECTOR_WORDS: Record<(typeof SECTORS)[number], string[]> = {
+  Agriculture: ['agric', 'farm', 'crop', 'poultry', 'livestock', 'fish'],
+  'Banking and Finance': ['bank', 'financ', 'loan', 'microfinanc'],
+  'Commerce/ Trading': ['commerce', 'trad', 'sell', 'sale', 'shop', 'retail', 'wholesale', 'provision', 'merchandis'],
+  Construction: ['construct', 'building', 'civil work', 'contractor'],
+  Education: ['educat', 'school', 'tutor', 'training'],
+  Entertainment: ['entertain', 'music', 'event', 'film'],
+  'Estate/Housing': ['estate', 'housing', 'property', 'real estate'],
+  'Fashion/Beautification': ['fashion', 'beaut', 'salon', 'hair', 'cosmetic', 'tailor', 'dressmak', 'spa', 'nail', 'barber'],
+  'Food Industry': ['food', 'restaurant', 'catering', 'bakery', 'baking'],
+  'Health Care': ['health', 'clinic', 'medical', 'nursing'],
+  Hospitality: ['hospitality', 'hotel', 'guest house', 'lodging'],
+  Insurance: ['insur'],
+  Legal: ['legal', 'law firm'],
+  Manufacturing: ['manufactur', 'factory', 'production', 'processing'],
+  Media: ['media', 'printing', 'advert', 'publish', 'radio', 'television'],
+  'Oil and Gas': ['oil and gas', 'petrol', 'fuel', 'lpg'],
+  Pharmaceutical: ['pharm', 'drug', 'chemical shop'],
+  'Quarry / Mining': ['quarry', 'mining'],
+  'Refinery of Minerals': ['refin'],
+  Sanitation: ['sanitat', 'waste', 'cleaning'],
+  'Securities/Brokers': ['securities', 'broker', 'stock'],
+  Security: ['security', 'guard'],
+  'Shipping & Port': ['shipping', 'port', 'clearing', 'freight'],
+  'Telecom/ICT': ['telecom', 'ict', 'it support', 'software', 'computer', 'network', 'internet'],
+  Tourism: ['touris', 'tour', 'travel'],
+  'Transport/Aerospace': ['transport', 'logistic', 'haulage', 'aviation', 'aerospace', 'delivery'],
+  Utilities: ['utilit', 'water', 'electric'],
+  Others: ['other'],
+};
+
+/** Sectors named in free text ("Trading, hair salon"), as the form's own sector names. */
+export function matchSectors(text: string): string[] {
+  const s = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')}`;
+  return SECTORS.filter((sector) => SECTOR_WORDS[sector].some((w) => s.includes(` ${w}`)));
+}
+
+/** The Form 3 secretary qualification a description points to. */
+export function matchQualification(text: string): (typeof SECRETARY_QUALIFICATIONS)[number] | undefined {
+  const s = text.toLowerCase();
+  const exact = SECRETARY_QUALIFICATIONS.find((q) => squash(q) === squash(text));
+  if (exact) return exact;
+  if (/trainee/.test(s)) return 'Company Secretary Trainee';
+  if (/supervis/.test(s)) return 'Under the supervision of a qualified Company Secretary';
+  if (/barrister|solicitor|lawyer/.test(s)) return 'Barrister or Solicitor in the Republic';
+  if (/chartered secretar|icsa/.test(s)) return 'Institute of Chartered Secretaries and Administrators';
+  if (/chartered accountant|icag/.test(s)) return 'Institute of Chartered Accountants';
+  if (/academic|professional body/.test(s)) return 'Academic qualification / professional body member';
+  if (/tertiary|degree|diploma|university|hnd|bachelor|master/.test(s)) return 'Tertiary level qualification';
+  return undefined;
+}
+
+/** Roles named in free text: Director, Secretary, Shareholder (subscriber). */
+export function rolesIn(text: string): ('Director' | 'Secretary' | 'Shareholder')[] {
+  const out: ('Director' | 'Secretary' | 'Shareholder')[] = [];
+  if (/director/i.test(text)) out.push('Director');
+  if (/secretary/i.test(text)) out.push('Secretary');
+  if (/share\s*holder|subscriber|owner|member/i.test(text)) out.push('Shareholder');
+  return out;
+}
+
 /** Turn ISO back into what the user edits. */
 const toDisplayDate = (iso: string) => iso.split('-').reverse().join('/');
 
@@ -177,23 +277,29 @@ export function checkValue(key: FieldKey, input: string): Checked {
       const n = normalizeGhanaCard(v);
       return ghanaCard.safeParse(n).success ? ok(n) : invalid(n, ghanaCardReason(v));
     }
-    case 'tin': {
+    case 'tin':
+    case 'presenterTin': {
       const n = normalizeTin(v);
       return tin.safeParse(n).success ? ok(n) : invalid(n, 'Should be the Ghana Card number or an 11-character GRA TIN');
     }
     case 'mobile1':
-    case 'mobile2': {
+    case 'mobile2':
+    case 'contactPhone':
+    case 'auditorPhone': {
       const n = normalizePhone(v);
       return phone.safeParse(n).success ? ok(n) : invalid(v, `Has ${n.length} digits; a phone number has 10, like 0244123456`);
     }
-    case 'email': {
+    case 'email':
+    case 'contactEmail': {
       const n = v.toLowerCase().replace(/\s+/g, '').replace(/[.,;]+$/, '');
       if (email.safeParse(n).success) return ok(n);
       if (/^[^@\s]+@[^@\s.]+$/.test(n)) return invalid(n, 'Is missing its ending, such as .com');
       return invalid(n, 'Does not look like an email address');
     }
     case 'digitalAddress':
-    case 'businessDigitalAddress': {
+    case 'businessDigitalAddress':
+    case 'workDigitalAddress':
+    case 'auditorDigitalAddress': {
       const n = normalizeDigitalAddress(v);
       if (digitalAddress.safeParse(n).success) return ok(n);
       const found = DIGITAL.exec(v);
@@ -204,11 +310,19 @@ export function checkValue(key: FieldKey, input: string): Checked {
       }
       return invalid(v, 'Not a digital address; it should look like GA-143-6447');
     }
-    case 'dob': {
+    case 'dob':
+    case 'commencementDate':
+    case 'idIssueDate':
+    case 'idExpiryDate': {
       const iso = parseDate(v.replace(/[.,]$/, ''));
       return iso ? ok(toDisplayDate(iso)) : invalid(v, 'Date not understood: write it as DD/MM/YYYY');
     }
-    case 'region': {
+    case 'region':
+    case 'officeRegion':
+    case 'workRegion':
+    case 'postalRegion':
+    case 'birthRegion':
+    case 'auditorRegion': {
       const r = parseRegion(v);
       return r ? ok(r) : invalid(v, 'Not one of the 16 regions');
     }
@@ -224,18 +338,50 @@ export function checkValue(key: FieldKey, input: string): Checked {
       const o = OWNERSHIP.find((x) => squash(x) === squash(v));
       return o ? ok(o) : invalid(v, `Should be ${OWNERSHIP.join(', ')}`);
     }
-    case 'partRented': {
-      if (/^(yes|y|yeah)$/i.test(v)) return ok('Yes');
-      if (/^(no|n|nope)$/i.test(v)) return ok('No');
+    case 'partRented':
+    case 'principalSame': {
+      if (/^(yes|y|yeah|same)\b/i.test(v)) return ok('Yes');
+      if (/^(no|n|nope|different)\b/i.test(v)) return ok('No');
       return invalid(v, 'Should be Yes or No');
     }
     case 'revenueEnvisaged':
-    case 'employeesEnvisaged': {
+    case 'employeesEnvisaged':
+    case 'sharesToTake':
+    case 'authorisedShares':
+    case 'considerationCash':
+    case 'statedCapital': {
       const n = v.replace(/ghs|gh₵|ghc|cedis?|₵|,|\s/gi, '');
       if (!/^\d+(\.\d+)?$/.test(n)) return invalid(v, 'Should be a number');
-      if (key === 'employeesEnvisaged' && n.includes('.')) return invalid(v, 'Should be a whole number');
+      if (['employeesEnvisaged', 'sharesToTake', 'authorisedShares'].includes(key) && n.includes('.')) return invalid(v, 'Should be a whole number');
       return ok(n);
     }
+    case 'maritalStatus': {
+      const m = MARITAL_STATUSES.find((x) => squash(v).startsWith(squash(x).slice(0, 4)));
+      return m ? ok(m) : invalid(v, `Should be ${MARITAL_STATUSES.join(', ')}`);
+    }
+    case 'bop': {
+      const b = /already|have|has|got/i.test(v) ? 'Already have' : /later/i.test(v) ? 'Apply later' : /now|yes/i.test(v) ? 'Apply now' : undefined;
+      return b ? ok(b) : invalid(v, 'Should be Apply now, Apply later or Already have');
+    }
+    case 'constitution': {
+      if (/standard/i.test(v)) return ok('Standard');
+      if (/own|registered|custom/i.test(v)) return ok('Own (registered)');
+      return invalid(v, 'Should be Standard or Own');
+    }
+    case 'sectors': {
+      const found = matchSectors(v);
+      return found.length ? ok(found.join('; ')) : invalid(v, 'Not one of the sectors on the form: see the list in the template');
+    }
+    case 'secretaryQualification': {
+      const q = matchQualification(v);
+      return q ? ok(q) : invalid(v, 'Not one of the qualifications on Form 3: see the list in the template');
+    }
+    case 'roles': {
+      const r = rolesIn(v);
+      return r.length ? ok(r.join(', ')) : invalid(v, 'Should be Director, Secretary and/or Shareholder');
+    }
+    case 'otherDirectorships':
+      return ok(/^(none|nil|no|n\/?a)$/i.test(v) ? 'NONE' : v.replace(/[.,;]+$/, ''));
     case 'houseNo': {
       const found = DIGITAL.exec(v);
       return found ? check(v, `Also contains what looks like a digital address (${found[0]})`) : ok(v);
@@ -248,10 +394,12 @@ export function checkValue(key: FieldKey, input: string): Checked {
 /** A value read from the message: drop "None", pull out remarks in brackets, then check it. */
 function readValue(key: FieldKey, raw: string, labelNote?: string): ReadField | undefined {
   let v = clean(raw);
-  if (!v || BLANK.test(v)) return undefined;
+  // "NONE" is a real answer for other directorships (the form asks for it); elsewhere it means "nothing to fill in".
+  if (!v || (BLANK.test(v) && key !== 'otherDirectorships')) return undefined;
   const notes: string[] = [];
   if (labelNote) notes.push(labelNote);
-  if (!['email', 'dob', 'revenueEnvisaged', 'employeesEnvisaged'].includes(key)) {
+  if (!['email', 'contactEmail', 'dob', 'commencementDate', 'idIssueDate', 'idExpiryDate', 'revenueEnvisaged', 'employeesEnvisaged',
+    'sharesToTake', 'authorisedShares', 'considerationCash', 'statedCapital', 'sectors', 'secretaryQualification', 'roles', 'bop', 'constitution'].includes(key)) {
     const remark = /\s*\(([^)]*)\)\s*\.?$/.exec(v);
     if (remark && remark.index > 0 && !/\d{3}/.test(remark[1]!)) {
       notes.push(`Left out the remark "(${remark[1]})"`);

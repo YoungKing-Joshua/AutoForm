@@ -1,8 +1,8 @@
-import { addPerson, createClient, updateRegistration } from '../db/clients';
-import type { PersonDraft } from '../domain/client';
+import { db } from '../db/db';
+import type { ClientDoc, PersonDraft } from '../domain/client';
 import { personLabel } from '../schema/person';
 import type { RegistrationKind } from '../schema/registration';
-import type { BusinessKey, PersonKey, ReadResult } from './message';
+import { rolesIn, type BusinessKey, type PersonKey, type ReadResult } from './message';
 import { parseDate } from './parse';
 
 export interface Roles {
@@ -28,17 +28,25 @@ export interface Reviewed {
   businessAddressIsHome: boolean;
 }
 
-const NO_ROLES: Roles = { director: false, secretary: false, subscriber: false };
+/** Roles a person stated in their own "Role:" answer (template); nothing is ticked otherwise. */
+function rolesFrom(stated: string | undefined): Roles {
+  const r = rolesIn(stated ?? '');
+  return { director: r.includes('Director'), secretary: r.includes('Secretary'), subscriber: r.includes('Shareholder') };
+}
 
-/** The review screen's starting state for a read message: every value as read, nobody given a role. */
+/**
+ * The review screen's starting state for a read message: every value as read. Roles are ticked only where the
+ * person's own "Role:" answer names them; a message without that line ticks nothing.
+ */
 export function startReview(r: ReadResult): Reviewed {
   const values = <K extends string>(fields: Partial<Record<K, { value: string }>>) =>
     Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, (f as { value: string }).value])) as Partial<Record<K, string>>;
+  const hasOfficeAddress = !!(r.business.officeHouseNo || r.business.officeStreet || r.business.officeCity);
   return {
     kind: r.kind,
     business: values(r.business),
-    people: r.people.map((p) => ({ fields: values(p.fields), include: true, roles: { ...NO_ROLES } })),
-    businessAddressIsHome: r.kind === 'sole' && r.addressBeforePerson,
+    people: r.people.map((p) => ({ fields: values(p.fields), include: true, roles: rolesFrom(p.fields.roles?.value) })),
+    businessAddressIsHome: r.kind === 'sole' && r.addressBeforePerson && !hasOfficeAddress,
   };
 }
 
@@ -65,7 +73,12 @@ export function markDuplicatePeople(r: Reviewed, existing: ReadonlyMap<string, s
 }
 
 const defined = <T extends object>(o: T): T =>
-  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'object' && Object.keys(v).length === 0))) as T;
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === 0))) as T;
+
+const isoOrAsTyped = (s: string | undefined) => (s ? (parseDate(s) ?? s) : undefined);
+const num = (s: string | undefined) => (s && /^\d+(\.\d+)?$/.test(s) ? Number(s) : undefined);
+const yesNo = (s: string | undefined) => (s === 'Yes' ? true : s === 'No' ? false : undefined);
+const address = (a: { houseNo?: string; landmark?: string; streetName?: string; city?: string; district?: string; region?: string; digitalAddress?: string }) => defined(a);
 
 /** A reviewed person as a stored draft. Values are saved as typed; the client page's checks flag anything still wrong. */
 export function personFrom(f: ReviewedPerson['fields']): Omit<PersonDraft, 'id'> {
@@ -75,7 +88,7 @@ export function personFrom(f: ReviewedPerson['fields']): Omit<PersonDraft, 'id'>
     middleName: f.middleName,
     lastName: f.lastName,
     gender: f.gender,
-    dob: f.dob ? (parseDate(f.dob) ?? f.dob) : undefined,
+    dob: isoOrAsTyped(f.dob),
     placeOfBirth: f.placeOfBirth,
     nationality: f.nationality,
     occupation: f.occupation,
@@ -86,19 +99,18 @@ export function personFrom(f: ReviewedPerson['fields']): Omit<PersonDraft, 'id'>
     email: f.email,
     mothersFullName: f.mothersFullName,
     boxNumber: f.boxNumber,
-    residential: defined({
-      houseNo: f.houseNo,
-      landmark: f.landmark,
-      streetName: f.streetName,
-      city: f.city,
-      district: f.district,
-      region: f.region,
-      digitalAddress: f.digitalAddress,
+    residential: address({ houseNo: f.houseNo, landmark: f.landmark, streetName: f.streetName, city: f.city, district: f.district, region: f.region, digitalAddress: f.digitalAddress }),
+    occupationalAddress: address({ houseNo: f.workHouseNo, streetName: f.workStreet, city: f.workCity, district: f.workDistrict, region: f.workRegion, digitalAddress: f.workDigitalAddress }),
+    otherDirectorships: f.otherDirectorships,
+    tinForm: defined({
+      maritalStatus: f.maritalStatus,
+      birthRegion: f.birthRegion,
+      birthDistrict: f.birthDistrict,
+      idIssueDate: isoOrAsTyped(f.idIssueDate),
+      idExpiryDate: isoOrAsTyped(f.idExpiryDate),
     }),
   }) as Omit<PersonDraft, 'id'>;
 }
-
-const num = (s: string | undefined) => (s && /^\d+(\.\d+)?$/.test(s) ? Number(s) : undefined);
 
 /** "Golden Loom Ltd" -> name "Golden Loom", ending "LTD": Form 3 has a separate tick box for the ending. */
 export function splitCompanyName(name: string): { companyName: string; ending?: 'LTD' | 'LIMITED COMPANY' } {
@@ -107,50 +119,98 @@ export function splitCompanyName(name: string): { companyName: string; ending?: 
   return { companyName: m[1].trim(), ending: /^ltd/i.test(m[2]!) ? 'LTD' : 'LIMITED COMPANY' };
 }
 
-/** Create the draft client the user confirmed. Returns its id. Nothing is created before this is called. */
-export async function commitReviewed(r: Reviewed): Promise<string> {
-  const people = r.people.filter((p) => p.include);
-  const b = r.business;
-  const drafts = people.map((p) => personFrom(p.fields));
-  const label = b.businessName || personLabel(drafts[0]) || 'Pasted client';
-  const client = await createClient(r.kind, label);
-  const ids: string[] = [];
-  for (const d of drafts) ids.push((await addPerson(client.id, d as never)).id);
+const BOP: Record<string, string> = { 'Apply now': 'now', 'Apply later': 'later', 'Already have': 'have' };
+const CONSTITUTION: Record<string, string> = { Standard: 'standard', 'Own (registered)': 'registered' };
 
+/**
+ * The client the user confirmed, built in memory and not saved, so it can be checked (and its forms shown)
+ * before anything is stored. Same shape as a client made with createClient + addPerson.
+ */
+export function draftFromReview(r: Reviewed, now = Date.now()): ClientDoc {
+  const included = r.people.filter((p) => p.include);
+  const b = r.business;
+  const people: PersonDraft[] = included.map((p) => ({ nationality: 'Ghanaian', ...personFrom(p.fields), id: crypto.randomUUID() }));
+  const ids = people.map((p) => p.id);
+  const office = address({
+    houseNo: b.officeHouseNo, landmark: b.officeLandmark, streetName: b.officeStreet, city: b.officeCity,
+    district: b.officeDistrict, region: b.officeRegion, digitalAddress: b.businessDigitalAddress,
+  });
+  const owner = people[0];
   const common = defined({
+    // No ISIC codes come from a message: the activities are described instead (the forms accept either).
+    isicCodes: [] as string[],
     activityDescription: b.activityDescription,
+    sectors: b.sectors ? b.sectors.split(/;\s*/).filter(Boolean) : undefined,
     revenueEnvisaged: num(b.revenueEnvisaged),
     employeesEnvisaged: num(b.employeesEnvisaged),
+    principalSameAsRegistered: yesNo(b.principalSame),
+    bop: b.bop ? BOP[b.bop] : undefined,
+    registeredOffice: r.kind === 'sole' && r.businessAddressIsHome ? { ...(owner?.residential ?? {}), ...office } : office,
   });
-  const office = b.businessDigitalAddress ? { digitalAddress: b.businessDigitalAddress } : {};
 
+  let registration: Record<string, unknown>;
   if (r.kind === 'sole') {
-    const owner = drafts[0];
-    const home = owner?.residential ?? {};
-    await updateRegistration(client.id, defined({
+    registration = defined({
       ...common,
-      ...(ids[0] ? { proprietorId: ids[0] } : {}),
+      proprietorId: ids[0],
       businessName: b.businessName,
+      commencementDate: isoOrAsTyped(b.commencementDate),
       ownership: b.ownership,
-      partRented: b.partRented ? b.partRented === 'Yes' : undefined,
-      registeredOffice: r.businessAddressIsHome ? { ...home, ...office } : office,
-      postal: owner?.boxNumber ? { number: owner.boxNumber } : {},
-      contact: defined({ email: owner?.email, mobile1: owner?.mobile1 }),
-    }) as never);
+      partRented: yesNo(b.partRented),
+      // The box type is read from the number as written ("PMB 12", "DTD 4"); otherwise it is a P.O. Box.
+      postal: owner?.boxNumber
+        ? defined({ type: /^pmb\b/i.test(owner.boxNumber) ? 'PMB' : /^dtd\b/i.test(owner.boxNumber) ? 'DTD' : 'P O BOX', number: owner.boxNumber, town: b.postalTown, region: b.postalRegion })
+        : undefined,
+      contact: defined({ email: b.contactEmail || owner?.email, mobile1: b.contactPhone || owner?.mobile1 }),
+    });
   } else {
-    const withRole = (role: keyof Roles) => people.map((p, i) => (p.roles[role] ? ids[i]! : undefined)).filter((x): x is string => !!x);
+    const withRole = (role: keyof Roles) => included.map((p, i) => (p.roles[role] ? i : -1)).filter((i) => i >= 0);
     const name = b.businessName ? splitCompanyName(b.businessName) : undefined;
-    const directors = withRole('director');
     const secretary = withRole('secretary')[0];
-    const subscribers = withRole('subscriber');
-    await updateRegistration(client.id, defined({
+    const qualification = secretary !== undefined ? included[secretary]!.fields.secretaryQualification : undefined;
+    registration = defined({
       ...common,
+      companyType: 'shares',
       ...(name ? { companyName: name.companyName, ...(name.ending ? { ending: name.ending } : {}) } : {}),
-      registeredOffice: office,
-      ...(directors.length ? { directorIds: directors } : {}),
-      ...(secretary ? { secretaryId: secretary } : {}),
-      ...(subscribers.length ? { subscribers: subscribers.map((personId) => ({ personId })) } : {}),
-    }) as never);
+      constitution: b.constitution ? CONSTITUTION[b.constitution] : undefined,
+      directorIds: withRole('director').map((i) => ids[i]!),
+      secretaryId: secretary !== undefined ? ids[secretary] : undefined,
+      secretaryQualifications: qualification ? [qualification] : undefined,
+      subscribers: withRole('subscriber').map((i) => defined({
+        personId: ids[i]!,
+        sharesToTake: num(included[i]!.fields.sharesToTake),
+        considerationCash: num(included[i]!.fields.considerationCash),
+      })),
+      shares: defined({ authorisedEquity: num(b.authorisedShares), statedCapital: num(b.statedCapital) }),
+      auditor: defined({
+        firmName: b.auditorName,
+        mobile: b.auditorPhone,
+        address: address({
+          houseNo: b.auditorHouseNo, streetName: b.auditorStreet, city: b.auditorCity,
+          district: b.auditorDistrict, region: b.auditorRegion, digitalAddress: b.auditorDigitalAddress,
+        }),
+      }),
+      presentedBy: defined({ name: b.presenterName, tin: b.presenterTin }),
+      contact: defined({ email: b.contactEmail, mobile1: b.contactPhone }),
+    });
+    for (const k of ['directorIds', 'subscribers'] as const) if ((registration[k] as unknown[]).length === 0) delete registration[k];
   }
-  return client.id;
+
+  return {
+    id: crypto.randomUUID(),
+    label: (b.businessName || personLabel(people[0]) || 'Pasted client').trim(),
+    kind: r.kind,
+    status: 'draft',
+    people,
+    registration: { kind: r.kind, ...registration } as ClientDoc['registration'],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** Save the client the user confirmed (as a draft). Returns its id. Nothing is saved before this is called. */
+export async function commitReviewed(r: Reviewed): Promise<string> {
+  const doc = draftFromReview(r);
+  await db.clients.add(doc);
+  return doc.id;
 }

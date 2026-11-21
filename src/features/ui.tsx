@@ -38,9 +38,9 @@ export function Fold(p: { title: string; needed?: number; children: ReactNode })
 }
 
 /** One numbered step of the client page. */
-export function Step(p: { n: number; title: string; status?: ReactNode; children: ReactNode }) {
+export function Step(p: { n: number; title: string; status?: ReactNode; children: ReactNode; id?: string }) {
   return (
-    <section className="step">
+    <section className="step" id={p.id}>
       <header className="step-head">
         <span className="step-num" aria-hidden>{p.n}</span>
         <h2>{p.title}</h2>

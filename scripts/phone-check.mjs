@@ -87,7 +87,9 @@ const AUDIT = `(() => {
   const wide = [...document.querySelectorAll('body *')].filter((el) => visible(el) && el.getBoundingClientRect().right > vw + 1)
     .map((el) => el.tagName.toLowerCase() + (el.className ? '.' + String(el.className).split(' ')[0] : '') + ' "' + label(el) + '" right=' + Math.round(el.getBoundingClientRect().right));
   const small = [...document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea, summary')]
-    .filter(visible).filter((el) => { const r = el.getBoundingClientRect();
+    // Links inside a sentence are exempt from the size rule (WCAG 2.5.8 "inline" exception).
+    .filter(visible).filter((el) => !(el.tagName === 'A' && getComputedStyle(el).display === 'inline' && (el.parentElement?.innerText.trim().length ?? 0) > el.innerText.trim().length + 3))
+    .filter((el) => { const r = el.getBoundingClientRect();
       if (el.type === 'checkbox' || el.type === 'radio') { const lab = el.closest('label'); const lr = lab ? lab.getBoundingClientRect() : r; return lr.height < 40; }
       return r.height < 40 || r.width < 40; })
     .map((el) => el.tagName.toLowerCase() + ' "' + label(el) + '" ' + Math.round(el.getBoundingClientRect().width) + 'x' + Math.round(el.getBoundingClientRect().height));
@@ -119,10 +121,18 @@ const typeInto = (selector, value) => evaluate(`(() => { const el = document.que
 
 // ---- screens ----
 await go('#/');
-await shoot('home-empty', 'No clients yet');
-await click('Start a new client');
+await shoot('home-empty', 'Paste details or add a file');
+await go('#/templates');
+await shoot('templates', 'Get a details template');
+for (const [t, text] of [['', 'How registration works'], ['/sole', 'Registering a sole proprietorship'], ['/company', 'Registering a company limited by shares']]) {
+  await go(`#/guide${t}`);
+  await shoot(`guide${t.replace('/', '-') || '-start'}`, text);
+}
+await go('#/clients');
+await shoot('your-work-empty', 'Nothing here yet');
+await click('Start from scratch');
 await sleep(400);
-await shoot('home-new-client', 'What is being registered?');
+await shoot('your-work-new-client', 'What is being registered?');
 
 // Step 2 folds: closed at first on a phone, with "N needed" on sections still missing something; open on a wide screen.
 const FOLDS = `(() => { const f = [...document.querySelectorAll('details.fold')]; const step2 = [...document.querySelectorAll('.step')][1];
@@ -145,7 +155,7 @@ const wideFolds = await evaluate(FOLDS);
 console.log(`folds on a wide screen: ${JSON.stringify(wideFolds)}`);
 if (wideFolds.open !== wideFolds.folds) throw new Error('Step 2 sections should start open on a wide screen');
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-await go('#/');
+await go('#/clients');
 if (!(await click('Try a sample client'))) throw new Error('No "Try a sample client" button');
 if (!(await waitFor(`location.hash.startsWith('#/client/')`))) throw new Error('The sample client did not open');
 await sleep(1200);
@@ -177,13 +187,23 @@ await evaluate(`document.querySelectorAll('details').forEach((d) => d.open = tru
 await sleep(400);
 await shoot('client-everything-open', 'Printer adjustment');
 await go('#/');
-await shoot('home-with-clients', 'Sample: Fresh Foods Ghana Ltd');
+await shoot('home-with-clients', 'Pick up where you left off');
 await go('#/paste');
 await shoot('paste-empty', 'Choose a file');
 await typeInto('textarea', 'LIMITED BY SHARES REGISTRATION\nFull Name: Afua Serwaa Ofori\nDate of Birth: 4th June 1992\nTelephone Number: 0207000333\nGhana Card Number: GHA-300400500-6\nEmail: afua@mailbox\nDigital Address (Home): AK-101-2020\nBusiness Name: Ridge Crafts\nI will send the rest later');
 await click('Read the details');
 await sleep(800);
-await shoot('paste-review', 'Check the details');
+await shoot('paste-summary', 'things to check');
+await click('Review or edit details');
+await sleep(500);
+await shoot('paste-review', 'Review or edit details');
+// "See the printouts" saves the draft and opens its print step, where the whole pack is put together by itself.
+await click('See the printouts');
+if (!(await waitFor(`location.hash.endsWith('/print')`, 8000))) throw new Error('"See the printouts" did not open the printouts');
+const packBuilt = await waitFor(`!!document.querySelector('iframe[title="Pack preview"]')`, 30000);
+console.log(`printouts built after "See the printouts": ${packBuilt}`);
+if (!packBuilt) throw new Error('The printouts were not built');
+await shoot('printouts', 'Saved in');
 await go('#/settings');
 await shoot('settings', 'Backup');
 await go('#/settings/import');
