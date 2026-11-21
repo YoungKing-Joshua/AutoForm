@@ -1,0 +1,2604 @@
+=== FILE: package.json ===
+{
+  "name": "bizreg-filler",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^4.4.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "fake-indexeddb": "^6.2.8",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.1"
+  }
+}
+
+=== FILE: README.md ===
+# BizReg Filler
+
+Fills Ghana ORC registration forms (Form A: sole proprietorship, Form 3: company with shares) from one client record.
+Everything runs in the browser; data is stored locally in IndexedDB.
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # typecheck + production build (PWA)
+```
+
+## Rebuild from a bundled TXT
+
+```bash
+node scripts/split-txt.mjs phase1.txt .
+```
+
+## Blank forms
+
+Copy the ORC PDFs into `public/forms/` with these names (they are not part of the TXT bundles):
+
+```
+public/forms/form-a.pdf    Form A, sole proprietorship
+public/forms/form-3.pdf    Form 3, company with shares
+```
+
+## Layout
+
+```
+src/schema/              Zod schemas: the single source of truth for client data
+src/lib/                 names, formatting, merge helpers
+src/domain/              ClientDoc type and the readiness (validation) check
+src/db/                  Dexie database, client repository, backup/restore
+src/engine/              the form-filling engine
+  mapping.ts               where each value goes on a PDF (grid / check / text / paragraph)
+  fillPdf.ts               write values onto the blank PDF (A4 fit, merged or overlay)
+  printSettings.ts         paper, offsets, scale (saved per form)
+  gridDetect.ts            finds the printed boxes so clicks snap to them
+  pdfRender.ts             pdf.js helpers for the calibration screen
+  alignmentSheet.ts        one-page printer scale/offset check
+src/forms/               one folder per form: key list + values builder
+src/features/calibrate/  the "Calibrate forms" screen
+public/forms/            blank PDFs and their <form-id>.mapping.json
+```
+
+## How filling works
+
+1. `forms/<form>/values.ts` turns a client record into values: BLOCK-CAPITAL text and true/false ticks, keyed like `proprietor.firstName`.
+2. `public/forms/<form-id>.mapping.json` says where each key goes on the PDF (coordinates in points from the top-left).
+3. `engine/fillPdf.ts` draws the values onto the blank form, scaled to A4. One character per printed box.
+
+## Calibrating a form
+
+Open **Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
+
+## Notes
+
+- Data never leaves the device. Clearing site data deletes it: export a backup regularly.
+- Form limits for now: 2 directors, 2 subscribers (more needs the ORC supplementary sheets).
+
+=== FILE: src/engine/alignmentSheet.ts ===
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { MM, computeTransform, type PrintSettings } from './printSettings';
+
+/**
+ * One-page printer check. Print it at 100% / "Actual size" (NOT "fit to page") and measure:
+ *  - the 100 mm bar: if it is not 100 mm, your print dialog is scaling the page;
+ *  - the corner crosses: they mark where the form's corners will land with the current settings.
+ */
+export async function makeAlignmentSheet(settings: PrintSettings, pageW = 612, pageH = 792): Promise<Uint8Array> {
+  const T = computeTransform(settings, pageW, pageH);
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([T.outW, T.outH]);
+  const grey = rgb(0.75, 0.75, 0.75);
+  const ink = rgb(0.1, 0.1, 0.1);
+  const red = rgb(0.8, 0.1, 0.1);
+
+  // 10 mm grid
+  for (let x = 0; x <= T.outW; x += 10 * MM) {
+    page.drawLine({ start: { x, y: 0 }, end: { x, y: T.outH }, thickness: 0.25, color: grey });
+  }
+  for (let y = 0; y <= T.outH; y += 10 * MM) {
+    page.drawLine({ start: { x: 0, y }, end: { x: T.outW, y }, thickness: 0.25, color: grey });
+  }
+
+  // Form corner crosses
+  const left = T.ox;
+  const right = T.ox + pageW * T.s;
+  const top = T.outH - T.oy;
+  const bottom = T.outH - (T.oy + pageH * T.s);
+  for (const [x, y] of [[left, top], [right, top], [left, bottom], [right, bottom]] as const) {
+    page.drawLine({ start: { x: x - 10, y }, end: { x: x + 10, y }, thickness: 0.8, color: red });
+    page.drawLine({ start: { x, y: y - 10 }, end: { x, y: y + 10 }, thickness: 0.8, color: red });
+  }
+
+  // 100 mm scale bar
+  const barX = 20 * MM;
+  const barY = T.outH / 2;
+  page.drawLine({ start: { x: barX, y: barY }, end: { x: barX + 100 * MM, y: barY }, thickness: 1.5, color: ink });
+  for (const x of [barX, barX + 100 * MM]) {
+    page.drawLine({ start: { x, y: barY - 6 }, end: { x, y: barY + 6 }, thickness: 1.5, color: ink });
+  }
+
+  const lines = [
+    'BizReg Filler: printer alignment check',
+    'Print at 100% / "Actual size". Do NOT use "Fit to page".',
+    'The bar below must measure exactly 100 mm. If not, your print dialog is scaling the page.',
+    'Red crosses mark the corners of the form with the current settings.',
+    `Paper ${settings.paper.toUpperCase()} | offset ${settings.offsetX.toFixed(1)}, ${settings.offsetY.toFixed(1)} pt | scale ${settings.scale}`,
+  ];
+  lines.forEach((t, i) => page.drawText(t, { x: 20 * MM, y: T.outH - 28 * MM - i * 14, size: i === 0 ? 12 : 9, font, color: ink }));
+  page.drawText('100 mm', { x: barX + 40 * MM, y: barY + 10, size: 9, font, color: ink });
+
+  return doc.save();
+}
+
+=== FILE: src/engine/fillPdf.ts ===
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { fieldBounds, resolveGrid, type Field, type Mapping } from './mapping';
+import { DEFAULT_PRINT, computeTransform, type PrintSettings, type Transform } from './printSettings';
+import { sanitizeForPdf, wrapGrid, wrapWords } from './text';
+
+export type FormValue = string | boolean | undefined;
+/** What to write, keyed by field key (e.g. "proprietor.firstName"). Text is drawn as given: make it BLOCK CAPITALS first. */
+export type FormValues = Record<string, FormValue>;
+
+export interface FillWarning {
+  key: string;
+  message: string;
+}
+
+export interface FillOptions {
+  settings?: PrintSettings;
+  /** Draw every mapped field's outline and key, to check a mapping against the form. */
+  debug?: boolean;
+  /** Zero-based page numbers to output (default: all). */
+  pages?: number[];
+}
+
+export interface FillResult {
+  bytes: Uint8Array;
+  warnings: FillWarning[];
+}
+
+const CAP_HEIGHT = 0.716; // Helvetica cap height, as a fraction of the font size
+const INK = rgb(0.04, 0.04, 0.1);
+
+/**
+ * Write values onto a blank form PDF.
+ * merged mode: output = the blank page (scaled to the paper) plus the text. overlay mode: text only.
+ */
+export async function fillForm(
+  pdfBytes: Uint8Array,
+  mapping: Mapping,
+  values: FormValues,
+  opts: FillOptions = {},
+): Promise<FillResult> {
+  const settings = opts.settings ?? DEFAULT_PRINT;
+  const warnings: FillWarning[] = [];
+  const src = await PDFDocument.load(pdfBytes);
+  const out = await PDFDocument.create();
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const labelFont = await out.embedFont(StandardFonts.Helvetica);
+
+  const pageCount = src.getPageCount();
+  const pages = opts.pages ?? Array.from({ length: pageCount }, (_, i) => i);
+
+  for (const i of pages) {
+    if (i < 0 || i >= pageCount) continue;
+    const srcPage = src.getPage(i);
+    const { width: W, height: H } = srcPage.getSize();
+    const T = computeTransform(settings, W, H);
+    const page = out.addPage([T.outW, T.outH]);
+
+    if (settings.mode === 'merged') {
+      const [embedded] = await out.embedPdf(src, [i]);
+      page.drawPage(embedded!, { x: T.ox, y: T.outH - T.oy - H * T.s, width: W * T.s, height: H * T.s });
+    }
+
+    for (const f of mapping.fields.filter((m) => m.page === i)) {
+      const v = values[f.key];
+      if (opts.debug) drawDebug(page, labelFont, f, T);
+      if (v === undefined || v === '' || v === false) continue;
+      drawField(page, font, f, v, T, warnings);
+    }
+  }
+
+  // Values the caller supplied that have nowhere to go on the form.
+  const mappedKeys = new Set(mapping.fields.map((f) => f.key));
+  for (const [k, v] of Object.entries(values)) {
+    if ((v === undefined || v === '' || v === false) || mappedKeys.has(k)) continue;
+    warnings.push({ key: k, message: 'Has a value but no place on the form (not mapped yet)' });
+  }
+
+  return { bytes: await out.save(), warnings };
+}
+
+function drawField(page: PDFPage, font: PDFFont, f: Field, v: string | true, T: Transform, warnings: FillWarning[]) {
+  const X = (x: number) => T.ox + x * T.s;
+  const Y = (y: number) => T.outH - (T.oy + y * T.s);
+
+  if (f.type === 'check') {
+    if (v !== true && !/^(true|yes|x|1)$/i.test(String(v))) return;
+    const p = (fx: number, fy: number) => ({ x: X(f.x + f.w * fx), y: Y(f.y + f.h * fy) });
+    const thickness = Math.max(0.9, Math.min(f.w, f.h) * 0.13) * T.s;
+    page.drawLine({ start: p(0.2, 0.55), end: p(0.42, 0.8), thickness, color: INK });
+    page.drawLine({ start: p(0.42, 0.8), end: p(0.82, 0.2), thickness, color: INK });
+    return;
+  }
+
+  if (typeof v !== 'string') return;
+  const clean = sanitizeForPdf(v);
+  if (clean.replaced.length) {
+    warnings.push({ key: f.key, message: `Characters not printable, replaced with "?": ${[...new Set(clean.replaced)].join(' ')}` });
+  }
+  const text = clean.text;
+
+  if (f.type === 'grid') {
+    const g = resolveGrid(f);
+    const layout = wrapGrid(text, g.cols, g.rows);
+    if (layout.truncated) {
+      warnings.push({ key: f.key, message: `Too long for ${g.cols}×${g.rows} boxes; the end was cut off` });
+    }
+    layout.lines.forEach((line, r) => {
+      const top = g.rowEdges[r]!;
+      const cellH = g.rowEdges[r + 1]! - top;
+      [...line].forEach((ch, c) => {
+        if (ch === ' ') return;
+        const left = g.colEdges[c]!;
+        const cellW = g.colEdges[c + 1]! - left;
+        const size = Math.min(f.size ?? 10, cellH * 0.72, cellW * 0.9);
+        const w = font.widthOfTextAtSize(ch, size);
+        if (f.clear) {
+          const inset = 0.9;
+          page.drawRectangle({
+            x: X(left + inset),
+            y: Y(top + cellH - inset),
+            width: (cellW - 2 * inset) * T.s,
+            height: (cellH - 2 * inset) * T.s,
+            color: rgb(1, 1, 1),
+          });
+        }
+        const cx = left + cellW / 2;
+        const baseline = top + cellH / 2 + (CAP_HEIGHT * size) / 2;
+        page.drawText(ch, { x: X(cx) - (w * T.s) / 2, y: Y(baseline), size: size * T.s, font, color: INK });
+      });
+    });
+    return;
+  }
+
+  if (f.type === 'text') {
+    let size = Math.min(f.size ?? 9, f.h * 0.8);
+    const width = font.widthOfTextAtSize(text, size);
+    if (width > f.w) size = Math.max(5.5, (size * f.w) / width);
+    let shown = text;
+    while (shown.length > 1 && font.widthOfTextAtSize(shown, size) > f.w) shown = shown.slice(0, -1);
+    if (shown.length < text.length) warnings.push({ key: f.key, message: 'Too long for the line; the end was cut off' });
+    const baseline = f.y + f.h / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(shown, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+    return;
+  }
+
+  // paragraph
+  const size = f.size ?? 9;
+  const layout = wrapWords(text, font, size, f.w - 2, f.lines);
+  if (layout.truncated) warnings.push({ key: f.key, message: `Too long for ${f.lines} lines; the end was cut off` });
+  layout.lines.forEach((line, i) => {
+    const baseline = f.y + i * f.lineH + f.lineH / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(line, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+  });
+}
+
+function drawDebug(page: PDFPage, font: PDFFont, f: Field, T: Transform) {
+  const b = fieldBounds(f);
+  const x = T.ox + b.x * T.s;
+  const yTop = T.outH - (T.oy + b.y * T.s);
+  page.drawRectangle({
+    x,
+    y: yTop - b.h * T.s,
+    width: b.w * T.s,
+    height: b.h * T.s,
+    borderColor: rgb(0.85, 0.1, 0.1),
+    borderWidth: 0.5,
+    opacity: 0,
+    borderOpacity: 0.8,
+  });
+  page.drawText(sanitizeForPdf(f.key).text, { x: x + 1, y: yTop + 1, size: 3.6 * T.s, font, color: rgb(0.85, 0.1, 0.1) });
+}
+
+/**
+ * Values that fill every mapped box with characters and tick every check, to eyeball a mapping's
+ * alignment (and wrapping) without any client data.
+ */
+export function stressValues(mapping: Mapping): FormValues {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const out: FormValues = {};
+  for (const f of mapping.fields) {
+    if (f.type === 'check') out[f.key] = true;
+    else if (f.type === 'grid') out[f.key] = alphabet.repeat(Math.ceil((f.cols * (f.rows ?? 1)) / alphabet.length)).slice(0, f.cols * (f.rows ?? 1));
+    else if (f.type === 'text') out[f.key] = 'SAMPLE TEXT';
+    else out[f.key] = 'SAMPLE PARAGRAPH TEXT '.repeat(40);
+  }
+  return out;
+}
+
+=== FILE: src/engine/gridDetect.ts ===
+/**
+ * Find the ruled lines on a rendered page, so the calibration tool can snap a click to a real box.
+ * Works on pixels, so it does not depend on how the PDF was built and also works on scanned forms.
+ */
+
+export interface RGBA {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+/** Vertical line at x spanning y0..y1 (points, top-left origin). */
+export interface VSeg { x: number; y0: number; y1: number }
+/** Horizontal line at y spanning x0..x1 (points, top-left origin). */
+export interface HSeg { y: number; x0: number; x1: number }
+export interface PageLines { v: VSeg[]; h: HSeg[] }
+
+interface Run { pos: number; a: number; b: number }
+interface Group { poses: number[]; a: number; b: number; last: number }
+
+function overlap(a0: number, a1: number, b0: number, b1: number): number {
+  return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+}
+
+/** Join runs found on neighbouring pixel columns (or rows) into single lines. */
+function groupRuns(runsByPos: Run[][]): { pos: number; a: number; b: number }[] {
+  const done: Group[] = [];
+  let active: Group[] = [];
+  runsByPos.forEach((runs, idx) => {
+    const next: Group[] = [];
+    for (const r of runs) {
+      const g = active.find(
+        (cand) => cand.last === idx - 1 && overlap(cand.a, cand.b, r.a, r.b) >= 0.6 * Math.min(cand.b - cand.a, r.b - r.a),
+      );
+      if (g) {
+        g.poses.push(idx);
+        g.a = Math.min(g.a, r.a);
+        g.b = Math.max(g.b, r.b);
+        g.last = idx;
+        next.push(g);
+      } else {
+        next.push({ poses: [idx], a: r.a, b: r.b, last: idx });
+      }
+    }
+    for (const g of active) if (!next.includes(g)) done.push(g);
+    active = next;
+  });
+  done.push(...active);
+  return done.map((g) => ({ pos: g.poses.reduce((s, p) => s + p, 0) / g.poses.length + 0.5, a: g.a, b: g.b + 1 }));
+}
+
+/**
+ * Detect long straight dark lines.
+ * @param scale pixels per PDF point of the rendered image
+ */
+export function detectLines(img: RGBA, scale: number, opts: { minLenPt?: number; dark?: number } = {}): PageLines {
+  const { width: w, height: h, data } = img;
+  const minLen = Math.max(4, Math.round((opts.minLenPt ?? 10) * scale));
+  const dark = opts.dark ?? 205;
+  const isDark = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    return data[i + 3]! > 0 && data[i]! * 0.299 + data[i + 1]! * 0.587 + data[i + 2]! * 0.114 < dark;
+  };
+
+  const vRuns: Run[][] = [];
+  for (let x = 0; x < w; x++) {
+    const runs: Run[] = [];
+    let start = -1;
+    for (let y = 0; y <= h; y++) {
+      const on = y < h && isDark(x, y);
+      if (on && start < 0) start = y;
+      if (!on && start >= 0) {
+        if (y - start >= minLen) runs.push({ pos: x, a: start, b: y - 1 });
+        start = -1;
+      }
+    }
+    vRuns.push(runs);
+  }
+  const hRuns: Run[][] = [];
+  for (let y = 0; y < h; y++) {
+    const runs: Run[] = [];
+    let start = -1;
+    for (let x = 0; x <= w; x++) {
+      const on = x < w && isDark(x, y);
+      if (on && start < 0) start = x;
+      if (!on && start >= 0) {
+        if (x - start >= minLen) runs.push({ pos: y, a: start, b: x - 1 });
+        start = -1;
+      }
+    }
+    hRuns.push(runs);
+  }
+
+  return {
+    v: groupRuns(vRuns).map((g) => ({ x: g.pos / scale, y0: g.a / scale, y1: g.b / scale })),
+    h: groupRuns(hRuns).map((g) => ({ y: g.pos / scale, x0: g.a / scale, x1: g.b / scale })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+export interface CellRun {
+  /** All column edges of the run the click landed in, left to right. */
+  colEdges: number[];
+  /** All row edges, top to bottom. */
+  rowEdges: number[];
+  /** Index (within the edges) of the clicked cell. */
+  ci: number;
+  ri: number;
+}
+
+const TOL = 1.2;
+
+/** Merge near-equal numbers (line positions) into one value each. */
+function uniq(vals: number[], tol = 0.9): number[] {
+  const sorted = [...vals].sort((a, b) => a - b);
+  const groups: number[][] = [];
+  for (const v of sorted) {
+    const last = groups[groups.length - 1];
+    if (last && Math.abs(v - last[last.length - 1]!) <= tol) last.push(v);
+    else groups.push([v]);
+  }
+  return groups.map((g) => g.reduce((s, v) => s + v, 0) / g.length);
+}
+
+function verticalsAt(lines: PageLines, y: number): number[] {
+  return uniq(lines.v.filter((v) => v.y0 - TOL <= y && v.y1 + TOL >= y).map((v) => v.x));
+}
+
+/**
+ * Starting from a click at (px, py) in page points, find the run of equal-width boxes in that row,
+ * and how many rows of the same box layout stack above and below it.
+ */
+export function findCellRun(lines: PageLines, px: number, py: number): CellRun | null {
+  const hs = uniq(lines.h.filter((l) => px >= l.x0 - TOL && px <= l.x1 + TOL).map((l) => l.y));
+  const top = [...hs].reverse().find((y) => y <= py);
+  const bottom = hs.find((y) => y > py);
+  if (top === undefined || bottom === undefined || bottom - top > 90) return null;
+
+  const xs = verticalsAt(lines, (top + bottom) / 2);
+  const i = xs.findIndex((x, n) => x <= px && n + 1 < xs.length && px < xs[n + 1]!);
+  if (i < 0) return null;
+
+  // Extend sideways over cells of the same width.
+  const w0 = xs[i + 1]! - xs[i]!;
+  let j = i;
+  while (j > 0 && Math.abs(xs[j]! - xs[j - 1]! - w0) <= 1) j--;
+  let k = i + 1;
+  while (k < xs.length - 1 && Math.abs(xs[k + 1]! - xs[k]! - w0) <= 1) k++;
+  const colEdges = xs.slice(j, k + 1);
+  const ci = i - j;
+
+  // Extend vertically over rows with the same column layout.
+  const cx = (colEdges[0]! + colEdges[1]!) / 2;
+  const ys = uniq(lines.h.filter((l) => cx >= l.x0 - TOL && cx <= l.x1 + TOL).map((l) => l.y));
+  const hBand = bottom - top;
+  const sameLayout = (a: number, b: number) => {
+    const found = verticalsAt(lines, (a + b) / 2);
+    return colEdges.every((e) => found.some((f) => Math.abs(f - e) <= 1));
+  };
+  let r0 = ys.findIndex((y) => Math.abs(y - top) <= 0.9);
+  let r1 = r0 + 1;
+  if (r0 < 0) return null;
+  while (r0 > 0 && Math.abs(ys[r0]! - ys[r0 - 1]! - hBand) <= 1 && sameLayout(ys[r0 - 1]!, ys[r0]!)) r0--;
+  while (r1 < ys.length - 1 && Math.abs(ys[r1 + 1]! - ys[r1]! - hBand) <= 1 && sameLayout(ys[r1]!, ys[r1 + 1]!)) r1++;
+  const rowEdges = ys.slice(r0, r1 + 1);
+  const ri = ys.findIndex((y) => Math.abs(y - top) <= 0.9) - r0;
+
+  return { colEdges, rowEdges, ci, ri };
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const isUniform = (edges: number[], tol = 0.4) => {
+  const widths = edges.slice(1).map((e, i) => e - edges[i]!);
+  return Math.max(...widths) - Math.min(...widths) <= tol;
+};
+
+export interface GridShape {
+  cols: number;
+  rows: number;
+  x?: number; y?: number; cellW?: number; cellH?: number;
+  colEdges?: number[]; rowEdges?: number[];
+}
+
+/**
+ * Turn a detected run into grid geometry, starting at the clicked cell.
+ * @param cols how many boxes the field uses (default: to the end of the run)
+ * @param rows how many rows the field uses (default: 1)
+ */
+export function gridFromRun(run: CellRun, cols?: number, rows?: number): GridShape {
+  const availCols = run.colEdges.length - 1 - run.ci;
+  const availRows = run.rowEdges.length - 1 - run.ri;
+  const c = Math.max(1, Math.min(cols ?? availCols, availCols));
+  const r = Math.max(1, Math.min(rows ?? 1, availRows));
+  const colEdges = run.colEdges.slice(run.ci, run.ci + c + 1).map(r2);
+  const rowEdges = run.rowEdges.slice(run.ri, run.ri + r + 1).map(r2);
+  const shape: GridShape = { cols: c, rows: r };
+  if (isUniform(colEdges)) {
+    shape.x = colEdges[0]!;
+    shape.cellW = r2((colEdges[c]! - colEdges[0]!) / c);
+  } else shape.colEdges = colEdges;
+  if (isUniform(rowEdges)) {
+    shape.y = rowEdges[0]!;
+    shape.cellH = r2((rowEdges[r]! - rowEdges[0]!) / r);
+  } else shape.rowEdges = rowEdges;
+  return shape;
+}
+
+=== FILE: src/engine/mapping.ts ===
+import { z } from 'zod';
+
+/**
+ * A mapping says WHERE each value goes on a blank PDF. Coordinates are PDF points measured
+ * from the TOP-LEFT of the original (unscaled) page, so they match what you see on screen.
+ *
+ * Four field types:
+ *  - grid:      one character per box, wrapping across rows (most fields on the ORC forms)
+ *  - check:     a tick drawn in a box when the value is true
+ *  - text:      one line of text in a rectangle, shrunk to fit
+ *  - paragraph: word-wrapped text over ruled lines
+ */
+const base = { key: z.string().min(1), page: z.number().int().min(0) };
+const num = z.number();
+
+export const gridFieldSchema = z.object({
+  type: z.literal('grid'),
+  ...base,
+  cols: z.number().int().min(1),
+  rows: z.number().int().min(1).optional(),
+  /** Uniform grid: top-left of the first cell and the cell size. */
+  x: num.optional(),
+  y: num.optional(),
+  cellW: num.positive().optional(),
+  cellH: num.positive().optional(),
+  /** Irregular grid: explicit edges (cols + 1 values / rows + 1 values). Overrides x/cellW and y/cellH. */
+  colEdges: z.array(num).min(2).optional(),
+  rowEdges: z.array(num).min(2).optional(),
+  size: num.positive().optional(),
+  /** Paint over each box's printed content (e.g. the blue "D D M M Y Y Y Y" hints) before writing in it. */
+  clear: z.boolean().optional(),
+});
+
+export const checkFieldSchema = z.object({
+  type: z.literal('check'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+});
+
+export const textFieldSchema = z.object({
+  type: z.literal('text'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+  size: num.positive().optional(),
+});
+
+export const paragraphFieldSchema = z.object({
+  type: z.literal('paragraph'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  lineH: num.positive(),
+  lines: z.number().int().min(1),
+  size: num.positive().optional(),
+});
+
+export const fieldSchema = z.discriminatedUnion('type', [
+  gridFieldSchema,
+  checkFieldSchema,
+  textFieldSchema,
+  paragraphFieldSchema,
+]);
+
+export const mappingSchema = z.object({
+  form: z.string().min(1),
+  version: z.literal(1),
+  fields: z.array(fieldSchema),
+});
+
+export type GridField = z.infer<typeof gridFieldSchema>;
+export type CheckField = z.infer<typeof checkFieldSchema>;
+export type TextField = z.infer<typeof textFieldSchema>;
+export type ParagraphField = z.infer<typeof paragraphFieldSchema>;
+export type Field = z.infer<typeof fieldSchema>;
+export type Mapping = z.infer<typeof mappingSchema>;
+export type FieldType = Field['type'];
+
+export interface ResolvedGrid {
+  cols: number;
+  rows: number;
+  colEdges: number[];
+  rowEdges: number[];
+}
+
+function uniform(start: number | undefined, step: number | undefined, n: number, what: string): number[] {
+  if (start === undefined || step === undefined) {
+    throw new Error(`grid needs ${what} edges, or both its start and cell size`);
+  }
+  return Array.from({ length: n + 1 }, (_, i) => start + i * step);
+}
+
+/** Turn a grid field into explicit column and row edges. Throws if it is inconsistent. */
+export function resolveGrid(f: GridField): ResolvedGrid {
+  const rows = f.rows ?? 1;
+  const colEdges = f.colEdges ?? uniform(f.x, f.cellW, f.cols, 'column');
+  const rowEdges = f.rowEdges ?? uniform(f.y, f.cellH, rows, 'row');
+  if (colEdges.length !== f.cols + 1) throw new Error(`colEdges has ${colEdges.length} values, expected ${f.cols + 1}`);
+  if (rowEdges.length !== rows + 1) throw new Error(`rowEdges has ${rowEdges.length} values, expected ${rows + 1}`);
+  return { cols: f.cols, rows, colEdges, rowEdges };
+}
+
+export interface MappingCheck {
+  mapping?: Mapping;
+  issues: string[];
+}
+
+/** Parse and sanity-check a mapping from untrusted JSON (a file, or an edit in the calibration tool). */
+export function validateMapping(raw: unknown): MappingCheck {
+  const parsed = mappingSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { issues: parsed.error.issues.map((i) => `${i.path.join('.') || 'mapping'}: ${i.message}`) };
+  }
+  const issues: string[] = [];
+  parsed.data.fields.forEach((f, i) => {
+    if (f.type !== 'grid') return;
+    try {
+      resolveGrid(f);
+    } catch (e) {
+      issues.push(`fields.${i} (${f.key}): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
+  return issues.length ? { issues } : { mapping: parsed.data, issues };
+}
+
+/** Bounding box of a field in page points (top-left origin). */
+export function fieldBounds(f: Field): { x: number; y: number; w: number; h: number } {
+  switch (f.type) {
+    case 'grid': {
+      const g = resolveGrid(f);
+      const x0 = g.colEdges[0]!;
+      const y0 = g.rowEdges[0]!;
+      return { x: x0, y: y0, w: g.colEdges[g.cols]! - x0, h: g.rowEdges[g.rows]! - y0 };
+    }
+    case 'check':
+    case 'text':
+      return { x: f.x, y: f.y, w: f.w, h: f.h };
+    case 'paragraph':
+      return { x: f.x, y: f.y, w: f.w, h: f.lineH * f.lines };
+  }
+}
+
+/** Move a field by (dx, dy) points. Edge arrays move with it. */
+export function nudgeField<T extends Field>(f: T, dx: number, dy: number): T {
+  const out = { ...f } as Field;
+  if (out.type === 'grid') {
+    if (out.colEdges) out.colEdges = out.colEdges.map((v) => v + dx);
+    if (out.rowEdges) out.rowEdges = out.rowEdges.map((v) => v + dy);
+    if (out.x !== undefined) out.x += dx;
+    if (out.y !== undefined) out.y += dy;
+  } else {
+    out.x += dx;
+    out.y += dy;
+  }
+  return out as T;
+}
+
+/** Round to 2 decimals so saved mappings stay readable. */
+export const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** One field per line: readable and easy to diff when you commit a calibrated mapping. */
+export function formatMapping(m: Mapping): string {
+  const head = `{\n "form": ${JSON.stringify(m.form)},\n "version": ${m.version},\n "fields": [\n`;
+  return head + m.fields.map((f) => '  ' + JSON.stringify(f)).join(',\n') + '\n ]\n}\n';
+}
+
+=== FILE: src/engine/mappingStore.ts ===
+import { db } from '../db/db';
+import { validateMapping, type Mapping } from './mapping';
+
+const key = (formId: string) => `mapping:${formId}`;
+
+/** A mapping saved from the calibration tool, if any. It overrides the one bundled with the app. */
+export async function loadMappingOverride(formId: string): Promise<Mapping | undefined> {
+  const row = await db.settings.get(key(formId));
+  if (!row) return undefined;
+  return validateMapping(row.value).mapping;
+}
+
+export async function saveMappingOverride(formId: string, mapping: Mapping): Promise<void> {
+  await db.settings.put({ key: key(formId), value: mapping });
+}
+
+export async function clearMappingOverride(formId: string): Promise<void> {
+  await db.settings.delete(key(formId));
+}
+
+export interface MappingSource {
+  id: string;
+  mappingUrl: string;
+}
+
+/** Saved override first, then the mapping file shipped in /public/forms. */
+export async function loadMapping(form: MappingSource): Promise<Mapping> {
+  const override = await loadMappingOverride(form.id);
+  if (override) return override;
+  const res = await fetch(form.mappingUrl);
+  if (!res.ok) throw new Error(`Could not load mapping for ${form.id} (${res.status})`);
+  const checked = validateMapping(await res.json());
+  if (!checked.mapping) throw new Error(`Mapping for ${form.id} is invalid: ${checked.issues.join('; ')}`);
+  return checked.mapping;
+}
+
+export async function loadPdfBytes(url: string): Promise<Uint8Array> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Could not load ${url} (${res.status}). Is the PDF in public/forms?`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+=== FILE: src/engine/pdfRender.ts ===
+import * as pdfjs from 'pdfjs-dist';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { detectLines, type PageLines } from './gridDetect';
+
+pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+
+export type PdfDoc = pdfjs.PDFDocumentProxy;
+
+/** The page's visible box as [x0, y0, x1, y1], typed as a real tuple. */
+function viewBox(page: pdfjs.PDFPageProxy): [number, number, number, number] {
+  const v = page.view;
+  return [v[0] ?? 0, v[1] ?? 0, v[2] ?? 612, v[3] ?? 792];
+}
+
+export async function openPdf(bytes: Uint8Array): Promise<PdfDoc> {
+  // pdf.js takes ownership of the buffer it is given, so hand it a copy.
+  return pdfjs.getDocument({ data: bytes.slice() }).promise;
+}
+
+export interface PageSize { width: number; height: number }
+
+export async function pageSize(pdf: PdfDoc, pageIndex: number): Promise<PageSize> {
+  const page = await pdf.getPage(pageIndex + 1);
+  const [x0, y0, x1, y1] = viewBox(page);
+  return { width: x1 - x0, height: y1 - y0 };
+}
+
+/** Draw a page onto a canvas. `scale` is canvas pixels per PDF point. */
+export async function renderPage(pdf: PdfDoc, pageIndex: number, canvas: HTMLCanvasElement, scale: number): Promise<PageSize> {
+  const page = await pdf.getPage(pageIndex + 1);
+  const viewport = page.getViewport({ scale });
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+  const [x0, y0, x1, y1] = viewBox(page);
+  return { width: x1 - x0, height: y1 - y0 };
+}
+
+const DETECT_SCALE = 3;
+
+/** Render offscreen at a fixed scale and find the ruled lines (points, top-left origin). */
+export async function detectPageLines(pdf: PdfDoc, pageIndex: number): Promise<PageLines> {
+  const canvas = document.createElement('canvas');
+  await renderPage(pdf, pageIndex, canvas, DETECT_SCALE);
+  const img = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  return detectLines(img, DETECT_SCALE);
+}
+
+export interface TextAnchor { text: string; x: number; y: number; w: number; h: number }
+
+/** Printed words with their boxes (points, top-left origin): labels to aim at while calibrating. */
+export async function pageTextAnchors(pdf: PdfDoc, pageIndex: number): Promise<TextAnchor[]> {
+  const page = await pdf.getPage(pageIndex + 1);
+  const [x0, y0, , y1] = viewBox(page);
+  const H = y1 - y0;
+  const content = await page.getTextContent();
+  const out: TextAnchor[] = [];
+  for (const item of content.items) {
+    if (!('str' in item) || !item.str.trim()) continue;
+    const [, , , , e, f] = item.transform as number[];
+    const h = item.height || 8;
+    out.push({ text: item.str, x: e! - x0, y: H - (f! - y0) - h * 0.85, w: item.width, h });
+  }
+  return out;
+}
+
+=== FILE: src/engine/printSettings.ts ===
+import { db } from '../db/db';
+
+export type Paper = 'a4' | 'letter' | 'original';
+/** merged = blank form + your text (print this); overlay = text only, for already-printed forms. */
+export type PrintMode = 'merged' | 'overlay';
+
+export interface PrintSettings {
+  paper: Paper;
+  mode: PrintMode;
+  /** Shift everything right (+) / left (-), in PDF points (1 mm = 2.835 pt). */
+  offsetX: number;
+  /** Shift everything down (+) / up (-), in PDF points. */
+  offsetY: number;
+  /** Extra scale on top of fit-to-paper. 1 = none. */
+  scale: number;
+}
+
+export const DEFAULT_PRINT: PrintSettings = { paper: 'a4', mode: 'merged', offsetX: 0, offsetY: 0, scale: 1 };
+
+export const A4: [number, number] = [595.276, 841.89];
+export const LETTER: [number, number] = [612, 792];
+export const MM = 72 / 25.4;
+
+export interface Transform {
+  outW: number;
+  outH: number;
+  /** Total scale applied to form coordinates. */
+  s: number;
+  /** Where the form's top-left corner lands on the output page (points from top-left). */
+  ox: number;
+  oy: number;
+}
+
+/**
+ * The ORC PDFs are US Letter but you print on A4. "Fit to page" in any PDF viewer scales the form
+ * uniformly to fit and centres it, so that is the default here; offsets and scale tweak it from there.
+ */
+export function computeTransform(settings: PrintSettings, pageW: number, pageH: number): Transform {
+  let outW = pageW;
+  let outH = pageH;
+  let s0 = 1;
+  if (settings.paper !== 'original') {
+    [outW, outH] = settings.paper === 'a4' ? A4 : LETTER;
+    s0 = Math.min(outW / pageW, outH / pageH);
+  }
+  const s = s0 * settings.scale;
+  return {
+    outW,
+    outH,
+    s,
+    ox: (outW - pageW * s) / 2 + settings.offsetX,
+    oy: (outH - pageH * s) / 2 + settings.offsetY,
+  };
+}
+
+const key = (formId: string) => `print:${formId}`;
+
+export async function loadPrintSettings(formId: string): Promise<PrintSettings> {
+  const row = await db.settings.get(key(formId));
+  return { ...DEFAULT_PRINT, ...((row?.value as Partial<PrintSettings> | undefined) ?? {}) };
+}
+
+export async function savePrintSettings(formId: string, settings: PrintSettings): Promise<void> {
+  await db.settings.put({ key: key(formId), value: settings });
+}
+
+=== FILE: src/engine/text.ts ===
+import type { PDFFont } from 'pdf-lib';
+
+/** Letters used in Ghanaian names that the standard PDF fonts cannot draw, mapped to look-alikes. */
+const FALLBACK: Record<string, string> = {
+  'ɛ': 'e', 'Ɛ': 'E', 'ɔ': 'o', 'Ɔ': 'O', 'ŋ': 'n', 'Ŋ': 'N', 'ɖ': 'd', 'Ɖ': 'D', 'ƒ': 'f', 'Ƒ': 'F',
+  '’': "'", '‘': "'", '“': '"', '”': '"', '–': '-', '—': '-', ' ': ' ',
+};
+
+export interface Sanitized {
+  text: string;
+  /** Characters that had no safe equivalent and were replaced with "?". */
+  replaced: string[];
+}
+
+/**
+ * Make a string safe for the built-in PDF fonts (basic Latin only).
+ * Accents are stripped ("é" -> "e"), known Ghanaian letters are mapped, anything else becomes "?".
+ */
+export function sanitizeForPdf(input: string): Sanitized {
+  const replaced: string[] = [];
+  let out = '';
+  for (const ch of input) {
+    const mapped = FALLBACK[ch] ?? ch;
+    const base = mapped.normalize('NFD').replace(/[̀-ͯ]/g, '');
+    for (const c of base) {
+      const code = c.codePointAt(0)!;
+      if (code >= 0x20 && code <= 0x7e) out += c;
+      else if (code === 0x09 || code === 0x0a || code === 0x0d) out += ' ';
+      else if (code < 0x20) continue;
+      else {
+        out += '?';
+        replaced.push(c);
+      }
+    }
+  }
+  return { text: out, replaced };
+}
+
+export interface GridLayout {
+  lines: string[];
+  truncated: boolean;
+}
+
+/**
+ * Lay text into a character grid (one character per box).
+ * - One row: characters are simply cut off at the end.
+ * - Several rows: whole words are kept together where they fit, words longer than a row are split,
+ *   and a space that would start a new row is dropped.
+ */
+export function wrapGrid(text: string, cols: number, rows: number): GridLayout {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (rows <= 1) return { lines: [t.slice(0, cols)], truncated: t.length > cols };
+
+  const lines: string[] = [];
+  let line = '';
+  for (const word of t.split(' ')) {
+    if (!word) continue;
+    if (line && line.length + 1 + word.length <= cols) {
+      line += ' ' + word;
+      continue;
+    }
+    if (line) {
+      lines.push(line);
+      line = '';
+    }
+    let rest = word;
+    while (rest.length > cols) {
+      lines.push(rest.slice(0, cols));
+      rest = rest.slice(cols);
+    }
+    line = rest;
+  }
+  if (line) lines.push(line);
+  return { lines: lines.slice(0, rows), truncated: lines.length > rows };
+}
+
+/** Word-wrap to a pixel width using real font metrics (for ruled-line paragraphs). */
+export function wrapWords(text: string, font: PDFFont, size: number, maxWidth: number, maxLines: number): GridLayout {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.replace(/\s+/g, ' ').trim().split(' ')) {
+    if (!word) continue;
+    const candidate = line ? `${line} ${word}` : word;
+    if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
+      line = candidate;
+    } else {
+      if (line) lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  return { lines: lines.slice(0, maxLines), truncated: lines.length > maxLines };
+}
+
+=== FILE: src/forms/formA/index.ts ===
+import { sampleSoleClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_A_KEYS } from './keys';
+import { buildFormAValues } from './values';
+
+export const formA: FormDef = {
+  id: 'form-a',
+  title: 'Form A: Business name (sole proprietorship)',
+  kind: 'sole',
+  pdfUrl: formUrl('form-a.pdf'),
+  mappingUrl: formUrl('form-a.mapping.json'),
+  keys: FORM_A_KEYS,
+  buildValues: buildFormAValues,
+  sampleClient: sampleSoleClient,
+};
+
+=== FILE: src/forms/formA/keys.ts ===
+import { SECTORS } from '../../schema/business';
+import type { KeyDef } from '../types';
+
+const grid = (key: string, label: string, section: string, page: number, cols: number, rows = 1): KeyDef => ({
+  key, label, type: 'grid', section, page, cols, rows,
+});
+const check = (key: string, label: string, section: string, page: number): KeyDef => ({
+  key, label, type: 'check', section, page,
+});
+
+/** Standard physical-address rows (17 boxes wide). */
+const address = (prefix: string, section: string, page: number, label: string, houseRows = 2, streetRows = 1): KeyDef[] => [
+  grid(`${prefix}.digitalAddress`, `${label}: Digital address`, section, page, 17),
+  grid(`${prefix}.houseNo`, `${label}: House / building / flat`, section, page, 17, houseRows),
+  grid(`${prefix}.street`, `${label}: Street name`, section, page, 17, streetRows),
+  grid(`${prefix}.city`, `${label}: City`, section, page, 17),
+  grid(`${prefix}.district`, `${label}: District`, section, page, 17),
+  grid(`${prefix}.region`, `${label}: Region`, section, page, 17),
+];
+
+/** Every value Form A (sole proprietorship) can take. Positions come from the mapping, not from here. */
+export const FORM_A_KEYS: KeyDef[] = [
+  grid('business.name', 'Business name', 'A', 0, 19, 11),
+
+  ...SECTORS.map((s) => check(`sector.${s}`, `Sector: ${s}`, 'B', 0)),
+  { key: 'sector.otherText', label: 'Sector: "Others" description', type: 'paragraph', section: 'B', page: 0, lines: 3 },
+
+  grid('isic.1', 'ISIC code 1', 'C', 0, 19),
+  grid('isic.2', 'ISIC code 2', 'C', 0, 19),
+  grid('isic.3', 'ISIC code 3', 'C', 0, 19),
+  { key: 'business.activityDescription', label: 'Business activities (if no ISIC code)', type: 'paragraph', section: 'C', page: 0, lines: 7 },
+  grid('commencement.date', 'Date of commencement (DDMMYYYY)', 'C', 0, 8),
+
+  grid('office.digitalAddress', 'Registered office: Digital address', 'D', 0, 17),
+  grid('office.houseNo', 'Registered office: House / building / flat', 'D', 0, 17, 2),
+  grid('office.street', 'Registered office: Street name', 'D', 0, 17),
+  grid('office.city', 'Registered office: City', 'D', 0, 17),
+  grid('office.district', 'Registered office: District', 'D', 1, 17),
+  grid('office.region', 'Registered office: Region', 'D', 1, 17),
+  check('premises.rented', 'Premises: Rented', 'D', 1),
+  check('premises.ownerOccupied', 'Premises: Owner occupied', 'D', 1),
+  check('premises.freeUse', 'Premises: Free use', 'D', 1),
+  check('premises.partRented.yes', 'Owner occupied, part rented: Yes', 'D', 1),
+  check('premises.partRented.no', 'Owner occupied, part rented: No', 'D', 1),
+  grid('landlord.name', 'Landlord name', 'D', 1, 17, 2),
+
+  check('principal.same', 'Principal place is the same as registered office (tick Yes)', 'E', 1),
+  ...address('principal', 'E', 1, 'Principal place', 2, 2),
+
+  grid('postal.careOf', 'Postal: C/O', 'G', 1, 17, 3),
+  check('postal.type.poBox', 'Postal: P O Box', 'G', 1),
+  check('postal.type.pmb', 'Postal: PMB', 'G', 1),
+  check('postal.type.dtd', 'Postal: DTD', 'G', 1),
+  grid('postal.number', 'Postal: Number', 'G', 1, 17),
+  grid('postal.town', 'Postal: Town', 'G', 1, 17),
+  grid('postal.region', 'Postal: Region', 'G', 1, 17),
+
+  grid('contact.phone1', 'Contact: Phone no 1', 'H', 1, 17),
+  grid('contact.phone2', 'Contact: Phone no 2', 'H', 1, 17),
+  grid('contact.mobile1', 'Contact: Mobile no 1', 'H', 1, 17),
+  grid('contact.mobile2', 'Contact: Mobile no 2', 'H', 1, 17),
+  grid('contact.fax', 'Contact: Fax', 'H', 1, 17),
+  grid('contact.email', 'Contact: Email', 'H', 1, 17),
+  grid('contact.website', 'Contact: Website', 'H', 1, 17),
+
+  check('proprietor.title.mr', 'Proprietor title: Mr', 'I', 1),
+  check('proprietor.title.mrs', 'Proprietor title: Mrs', 'I', 1),
+  check('proprietor.title.miss', 'Proprietor title: Miss', 'I', 1),
+  check('proprietor.title.ms', 'Proprietor title: Ms', 'I', 1),
+  check('proprietor.title.dr', 'Proprietor title: Dr', 'I', 1),
+  grid('proprietor.firstName', 'Proprietor: First name', 'I', 1, 17),
+  grid('proprietor.middleName', 'Proprietor: Middle name', 'I', 1, 17),
+  grid('proprietor.lastName', 'Proprietor: Last name', 'I', 1, 17),
+  grid('proprietor.formerName', 'Proprietor: Any former name', 'I', 1, 17),
+  check('proprietor.gender.male', 'Proprietor gender: Male', 'I', 1),
+  check('proprietor.gender.female', 'Proprietor gender: Female', 'I', 1),
+  grid('proprietor.dob', 'Proprietor: Date of birth (DDMMYYYY)', 'I', 1, 8),
+  grid('proprietor.nationality', 'Proprietor: Nationality', 'I', 2, 17),
+  grid('proprietor.occupation', 'Proprietor: Occupation', 'I', 2, 17),
+  grid('proprietor.mobile1', 'Proprietor: Mobile no 1', 'I', 2, 17),
+  grid('proprietor.mobile2', 'Proprietor: Mobile no 2', 'I', 2, 17),
+  grid('proprietor.fax', 'Proprietor: Fax', 'I', 2, 17),
+  grid('proprietor.email', 'Proprietor: Email', 'I', 2, 17),
+  grid('proprietor.tin', 'Proprietor: TIN', 'I', 2, 11),
+  grid('proprietor.ghanaCard', 'Proprietor: Ghana Card (after "GHA -")', 'I', 2, 11),
+  check('proprietor.withoutTin', 'Proprietor: Without TIN', 'I', 2),
+
+  ...address('residential', 'J', 2, 'Residential', 2, 1),
+  grid('residential.country', 'Residential: Country', 'J', 2, 17),
+
+  grid('msme.revenue', 'Revenue envisaged', 'K', 2, 17),
+  grid('msme.employees', 'No. of employees envisaged', 'K', 2, 17),
+
+  check('bop.now', 'BOP: Apply now', 'L', 2),
+  check('bop.later', 'BOP: Apply later', 'L', 2),
+  check('bop.have', 'BOP: Already have', 'L', 2),
+  grid('bop.reference', 'BOP reference no.', 'L', 2, 17),
+
+  { key: 'declaration.name', label: 'Declaration: full name of applicant', type: 'text', section: 'M', page: 2 },
+];
+
+=== FILE: src/forms/formA/values.ts ===
+import type { ClientDoc } from '../../domain/client';
+import type { FormValues } from '../../engine/fillPdf';
+import type { DeepPartial } from '../../lib/types';
+import { SECTORS } from '../../schema/business';
+import type { soleProprietorshipSchema } from '../../schema/registration';
+import type { z } from 'zod';
+import { B, addressValues, dateBoxes, digitsOnly, fullName, ghanaCardTail, phone, tinBoxes } from '../helpers';
+
+type SoleDraft = DeepPartial<z.input<typeof soleProprietorshipSchema>>;
+
+/**
+ * Turn a client record into the values Form A takes. Works on half-filled drafts: whatever is
+ * missing is simply left blank (see checkReadiness for what is required).
+ */
+export function buildFormAValues(doc: ClientDoc): FormValues {
+  const reg = doc.registration as SoleDraft;
+  const p = doc.people.find((x) => x.id === reg.proprietorId);
+  const v: FormValues = {};
+
+  // A / B / C
+  v['business.name'] = B(reg.businessName);
+  for (const s of SECTORS) v[`sector.${s}`] = reg.sectors?.includes(s) ?? false;
+  v['sector.otherText'] = B(reg.otherSector);
+  (reg.isicCodes ?? []).slice(0, 3).forEach((code, i) => (v[`isic.${i + 1}`] = B(code)));
+  v['business.activityDescription'] = B(reg.activityDescription);
+  v['commencement.date'] = dateBoxes(reg.commencementDate);
+
+  // D registered office + premises
+  Object.assign(v, addressValues('office', reg.registeredOffice));
+  v['premises.rented'] = reg.ownership === 'Rented';
+  v['premises.ownerOccupied'] = reg.ownership === 'Owner Occupied';
+  v['premises.freeUse'] = reg.ownership === 'Free Use';
+  if (reg.ownership === 'Owner Occupied' && reg.partRented !== undefined) {
+    v['premises.partRented.yes'] = reg.partRented === true;
+    v['premises.partRented.no'] = reg.partRented === false;
+  }
+  v['landlord.name'] = reg.partRented ? B(reg.landlordName) : '';
+
+  // E principal place of business: ticked "Yes", or filled in when different
+  v['principal.same'] = reg.principalSameAsRegistered === true;
+  if (reg.principalSameAsRegistered === false) Object.assign(v, addressValues('principal', reg.principalPlace));
+
+  // G postal
+  if (reg.postal) {
+    v['postal.careOf'] = B(reg.postal.careOf);
+    v['postal.type.poBox'] = reg.postal.type === 'P O BOX';
+    v['postal.type.pmb'] = reg.postal.type === 'PMB';
+    v['postal.type.dtd'] = reg.postal.type === 'DTD';
+    v['postal.number'] = B(reg.postal.number);
+    v['postal.town'] = B(reg.postal.town);
+    v['postal.region'] = B(reg.postal.region);
+  }
+
+  // H contact
+  const c = reg.contact;
+  v['contact.phone1'] = phone(c?.phone1);
+  v['contact.phone2'] = phone(c?.phone2);
+  v['contact.mobile1'] = phone(c?.mobile1);
+  v['contact.mobile2'] = phone(c?.mobile2);
+  v['contact.fax'] = B(c?.fax);
+  v['contact.email'] = B(c?.email);
+  v['contact.website'] = B(c?.website);
+
+  // I proprietor
+  v['proprietor.title.mr'] = p?.title === 'Mr';
+  v['proprietor.title.mrs'] = p?.title === 'Mrs';
+  v['proprietor.title.miss'] = p?.title === 'Miss';
+  v['proprietor.title.ms'] = p?.title === 'Ms';
+  v['proprietor.title.dr'] = p?.title === 'Dr';
+  v['proprietor.firstName'] = B(p?.firstName);
+  v['proprietor.middleName'] = B(p?.middleName);
+  v['proprietor.lastName'] = B(p?.lastName);
+  v['proprietor.formerName'] = B(p?.formerName);
+  v['proprietor.gender.male'] = p?.gender === 'Male';
+  v['proprietor.gender.female'] = p?.gender === 'Female';
+  v['proprietor.dob'] = dateBoxes(p?.dob);
+  v['proprietor.nationality'] = B(p?.nationality);
+  v['proprietor.occupation'] = B(p?.occupation);
+  v['proprietor.mobile1'] = phone(p?.mobile1);
+  v['proprietor.mobile2'] = phone(p?.mobile2);
+  v['proprietor.email'] = B(p?.email);
+  v['proprietor.tin'] = tinBoxes(p?.tin);
+  v['proprietor.ghanaCard'] = ghanaCardTail(p?.ghanaCard);
+  v['proprietor.withoutTin'] = !!p && !p.tin;
+
+  // J residential address (the form's country line: all addresses here are Ghanaian)
+  Object.assign(v, addressValues('residential', p?.residential));
+  v['residential.country'] = p?.residential ? 'GHANA' : '';
+
+  // K / L
+  v['msme.revenue'] = digitsOnly(reg.revenueEnvisaged);
+  v['msme.employees'] = digitsOnly(reg.employeesEnvisaged);
+  v['bop.now'] = reg.bop === 'now';
+  v['bop.later'] = reg.bop === 'later';
+  v['bop.have'] = reg.bop === 'have';
+  v['bop.reference'] = B(reg.bopReference);
+
+  // M declaration (signature and date stay blank for the applicant)
+  v['declaration.name'] = fullName(p);
+
+  return v;
+}
+
+=== FILE: src/forms/helpers.ts ===
+import type { FormValues } from '../engine/fillPdf';
+import { dateParts, toBlock } from '../lib/format';
+import { normalizeDigitalAddress, normalizeGhanaCard, normalizePhone, normalizeTin } from '../schema/common';
+
+/** BLOCK CAPITALS, single spaces: what the forms ask for. */
+export const B = toBlock;
+
+export const phone = (s: string | undefined) => (s ? normalizePhone(s) : '');
+
+/** "gha-123456789-0" -> "123456789-0": the printed "GHA -" already covers the prefix on the form. */
+export function ghanaCardTail(s: string | undefined): string {
+  if (!s) return '';
+  const card = normalizeGhanaCard(s);
+  return card.startsWith('GHA-') ? card.slice(4) : card;
+}
+
+/** TIN without punctuation, so it fits the boxes ("GHA-123456789-0" -> "GHA1234567890"). */
+export function tinBoxes(s: string | undefined): string {
+  return s ? normalizeTin(s).replace(/[^A-Z0-9]/g, '') : '';
+}
+
+/** ISO date -> "DDMMYYYY" for the 8 date boxes; '' when not a full date yet. */
+export function dateBoxes(iso: string | undefined): string {
+  return iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? dateParts(iso).boxes.join('') : '';
+}
+
+export function digitsOnly(n: number | string | undefined): string {
+  return n === undefined ? '' : String(n).replace(/[^\d]/g, '');
+}
+
+export interface AddressLike {
+  houseNo?: string;
+  streetName?: string;
+  city?: string;
+  district?: string;
+  region?: string;
+  digitalAddress?: string;
+}
+
+/** Standard physical-address block: <prefix>.digitalAddress, .houseNo, .street, .city, .district, .region */
+export function addressValues(prefix: string, a: AddressLike | undefined): FormValues {
+  return {
+    [`${prefix}.digitalAddress`]: a?.digitalAddress ? B(normalizeDigitalAddress(a.digitalAddress)) : '',
+    [`${prefix}.houseNo`]: B(a?.houseNo),
+    [`${prefix}.street`]: B(a?.streetName),
+    [`${prefix}.city`]: B(a?.city),
+    [`${prefix}.district`]: B(a?.district),
+    [`${prefix}.region`]: B(a?.region),
+  };
+}
+
+export function fullName(p: { firstName?: string; middleName?: string; lastName?: string } | undefined): string {
+  return B([p?.firstName, p?.middleName, p?.lastName].filter(Boolean).join(' '));
+}
+
+=== FILE: src/forms/registry.ts ===
+import { formA } from './formA';
+import type { FormDef } from './types';
+
+/** Every form the app can fill. Adding a form = a PDF + mapping in public/forms, a key list and a values builder. */
+export const FORMS: FormDef[] = [formA];
+
+export const getForm = (id: string): FormDef | undefined => FORMS.find((f) => f.id === id);
+
+=== FILE: src/forms/sample.ts ===
+import type { ClientDoc } from '../domain/client';
+
+const address = {
+  houseNo: 'H/NO 12 ADWOA CLOSE',
+  streetName: 'LIBERATION ROAD',
+  city: 'TAKORADI',
+  district: 'SEKONDI-TAKORADI',
+  region: 'Western' as const,
+  digitalAddress: 'WS-143-6447',
+};
+
+/** A fully filled sole proprietorship: used for previews in the calibration tool and in tests. */
+export function sampleSoleClient(): ClientDoc {
+  return {
+    id: 'sample-sole',
+    label: 'Sample: Kofi Fresh Foods',
+    kind: 'sole',
+    status: 'draft',
+    people: [
+      {
+        id: 'p1',
+        title: 'Mr',
+        firstName: 'Kofi',
+        middleName: 'Asante',
+        lastName: 'Mensah',
+        gender: 'Male',
+        dob: '1990-05-14',
+        placeOfBirth: 'Takoradi',
+        nationality: 'Ghanaian',
+        occupation: 'Trader',
+        ghanaCard: 'GHA-123456789-0',
+        tin: 'GHA-123456789-0',
+        mobile1: '0244123456',
+        email: 'kofi.mensah@example.com',
+        residential: { ...address, houseNo: 'H/NO 7 PALM AVENUE', digitalAddress: 'WS-021-3345' },
+      },
+    ],
+    registration: {
+      kind: 'sole',
+      businessName: 'Kofi and Sons Fresh Farm Produce and General Merchandise',
+      commencementDate: '2026-12-01',
+      proprietorId: 'p1',
+      ownership: 'Rented',
+      sectors: ['Food Industry', 'Commerce/ Trading'],
+      isicCodes: ['4721', '0111'],
+      activityDescription: 'Retail sale of fresh farm produce, groceries and household goods.',
+      registeredOffice: address,
+      principalSameAsRegistered: true,
+      postal: { type: 'P O BOX', number: '123', town: 'Takoradi', region: 'Western' },
+      contact: { email: 'info@kofifresh.example.com', mobile1: '0244123456', phone1: '0312012345' },
+      revenueEnvisaged: 50000,
+      employeesEnvisaged: 3,
+      bop: 'later',
+    },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+=== FILE: src/forms/types.ts ===
+import type { ClientDoc } from '../domain/client';
+import type { FormValues } from '../engine/fillPdf';
+import type { FieldType } from '../engine/mapping';
+import type { RegistrationKind } from '../schema/registration';
+
+/** One thing a form can receive: its key, what it is, and a hint of the box layout to snap to. */
+export interface KeyDef {
+  key: string;
+  label: string;
+  type: FieldType;
+  /** Section letter/name on the form, used to group the list. */
+  section: string;
+  /** Zero-based page where this normally lives (the calibration tool jumps there). */
+  page: number;
+  /** Boxes per row / number of rows, for grids. */
+  cols?: number;
+  rows?: number;
+  /** Number of ruled lines, for paragraphs. */
+  lines?: number;
+}
+
+export interface FormDef {
+  id: string;
+  title: string;
+  kind: RegistrationKind;
+  /** Blank ORC PDF (put it in public/forms). */
+  pdfUrl: string;
+  /** Mapping shipped with the app; a calibration saved in the browser takes precedence. */
+  mappingUrl: string;
+  keys: KeyDef[];
+  /** Everything this form needs from a client record, as BLOCK-CAPITAL text and booleans. */
+  buildValues: (doc: ClientDoc) => FormValues;
+  /** A fully filled example client, for previews and tests. */
+  sampleClient: () => ClientDoc;
+}
+
+const base = import.meta.env.BASE_URL;
+export const formUrl = (file: string) => `${base}forms/${file}`;
+
+=== FILE: src/App.tsx ===
+import { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from './db/db';
+import { createClient, deleteClient } from './db/clients';
+import { exportBackup, importBackup } from './db/backup';
+import { checkReadiness } from './domain/readiness';
+import type { RegistrationKind } from './schema/registration';
+import { CalibratePage } from './features/calibrate/CalibratePage';
+
+/**
+ * Phase 1 shell: proves the schema, database, readiness check and backup work end to end.
+ * The real intake and form screens arrive in Phases 3 to 5.
+ */
+export function App() {
+  const [view, setView] = useState<'clients' | 'calibrate'>('clients');
+  return (
+    <div className={`wrap ${view === 'calibrate' ? 'wide' : ''}`}>
+      <nav className="nav">
+        <button className={view === 'clients' ? 'on' : ''} onClick={() => setView('clients')}>Clients</button>
+        <button className={view === 'calibrate' ? 'on' : ''} onClick={() => setView('calibrate')}>Calibrate forms</button>
+      </nav>
+      {view === 'clients' ? <ClientsPage /> : <CalibratePage />}
+    </div>
+  );
+}
+
+function ClientsPage() {
+  const clients = useLiveQuery(() => db.clients.orderBy('updatedAt').reverse().toArray(), []);
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState<RegistrationKind>('sole');
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function onCreate() {
+    await createClient(kind, label);
+    setLabel('');
+  }
+
+  async function onExport() {
+    const json = await exportBackup();
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bizreg-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMessage({ text: 'Backup downloaded. It contains personal data: keep it somewhere safe.' });
+  }
+
+  async function onImport(file: File) {
+    try {
+      const r = await importBackup(await file.text(), 'merge');
+      setMessage({ text: `Imported: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged.` });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Import failed', bad: true });
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  return (
+    <>
+      <header>
+        <h1>BizReg Filler</h1>
+        <p>Data stays on this device.</p>
+      </header>
+
+      <section className="card">
+        <div className="row">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Client / business name"
+            onKeyDown={(e) => e.key === 'Enter' && onCreate()}
+          />
+          <select value={kind} onChange={(e) => setKind(e.target.value as RegistrationKind)}>
+            <option value="sole">Sole proprietorship (Form A)</option>
+            <option value="company">Company with shares (Form 3)</option>
+          </select>
+          <button onClick={onCreate}>Add client</button>
+        </div>
+      </section>
+
+      {clients?.length === 0 && <p className="meta">No clients yet.</p>}
+      {clients?.map((c) => {
+        const r = checkReadiness(c);
+        return (
+          <article className="card client" key={c.id}>
+            <div>
+              <h3>{c.label}</h3>
+              <div className="meta">
+                {c.kind === 'sole' ? 'Form A' : 'Form 3'} · {c.people.length} people ·{' '}
+                <span className="pill">{c.status}</span>
+              </div>
+              <div className="meta">
+                {r.ready ? (
+                  <span className="ok">Ready to print</span>
+                ) : (
+                  <span className="bad">{r.errors.length} missing/invalid</span>
+                )}
+                {r.warnings.length > 0 && <span className="warn"> · {r.warnings.length} to check</span>}
+              </div>
+            </div>
+            <button className="danger" onClick={() => confirm(`Delete "${c.label}"?`) && deleteClient(c.id)}>
+              Delete
+            </button>
+          </article>
+        );
+      })}
+
+      <section className="card">
+        <div className="row">
+          <button className="ghost" onClick={onExport}>Export backup</button>
+          <button className="ghost" onClick={() => fileRef.current?.click()}>Import backup</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={(e) => e.target.files?.[0] && onImport(e.target.files[0])}
+          />
+        </div>
+        {message && <p className={`msg ${message.bad ? 'bad' : ''}`}>{message.text}</p>}
+      </section>
+    </>
+  );
+}
+
+=== FILE: src/features/calibrate/CalibratePage.tsx ===
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FORMS, getForm } from '../../forms/registry';
+import type { KeyDef } from '../../forms/types';
+import { fillForm, stressValues } from '../../engine/fillPdf';
+import { findCellRun, gridFromRun, type PageLines } from '../../engine/gridDetect';
+import {
+  fieldBounds,
+  formatMapping,
+  nudgeField,
+  r2,
+  resolveGrid,
+  validateMapping,
+  type Field,
+  type Mapping,
+} from '../../engine/mapping';
+import { clearMappingOverride, loadMapping, loadPdfBytes, saveMappingOverride } from '../../engine/mappingStore';
+import { detectPageLines, openPdf, pageTextAnchors, renderPage, type PdfDoc, type TextAnchor } from '../../engine/pdfRender';
+import { loadPrintSettings } from '../../engine/printSettings';
+
+interface Selection {
+  key: string;
+  /** Index into mapping.fields, or null if the key has no box yet. */
+  idx: number | null;
+}
+
+type Status = { text: string; bad?: boolean };
+
+const emptyMapping = (form: string): Mapping => ({ form, version: 1, fields: [] });
+
+/**
+ * Place and adjust where each value goes on a blank form.
+ * Pick a field on the right, click its first box on the page: the tool snaps to the printed boxes.
+ */
+export function CalibratePage() {
+  const [formId, setFormId] = useState(FORMS[0]!.id);
+  const form = getForm(formId)!;
+
+  const [pdfBytes, setPdfBytes] = useState<Uint8Array>();
+  const [pdf, setPdf] = useState<PdfDoc>();
+  const [mapping, setMapping] = useState<Mapping>(emptyMapping(formId));
+  const [dirty, setDirty] = useState(false);
+  const [page, setPage] = useState(0);
+  const [zoom, setZoom] = useState(1.3);
+  const [pageSz, setPageSz] = useState({ width: 612, height: 792 });
+  const [lines, setLines] = useState<PageLines>();
+  const [anchors, setAnchors] = useState<TextAnchor[]>([]);
+  const [sel, setSel] = useState<Selection>();
+  const [armed, setArmed] = useState(false);
+  const [addNew, setAddNew] = useState(false);
+  const [showAnchors, setShowAnchors] = useState(false);
+  const [showLines, setShowLines] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [onlyUnmapped, setOnlyUnmapped] = useState(false);
+  const [status, setStatus] = useState<Status>();
+  const [previewUrl, setPreviewUrl] = useState<string>();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const linesCache = useRef(new Map<string, PageLines>());
+
+  // ---- load the form's PDF and mapping -------------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+    setPdf(undefined);
+    setSel(undefined);
+    setArmed(false);
+    setPage(0);
+    linesCache.current.clear();
+    (async () => {
+      try {
+        const bytes = await loadPdfBytes(form.pdfUrl);
+        const doc = await openPdf(bytes);
+        if (cancelled) return;
+        setPdfBytes(bytes);
+        setPdf(doc);
+      } catch (e) {
+        setStatus({ text: e instanceof Error ? e.message : 'Could not open the PDF', bad: true });
+      }
+      try {
+        const m = await loadMapping(form);
+        if (!cancelled) {
+          setMapping(m);
+          setDirty(false);
+          setStatus({ text: `Loaded ${m.fields.length} placed fields.` });
+        }
+      } catch {
+        if (!cancelled) {
+          setMapping(emptyMapping(form.id));
+          setDirty(false);
+          setStatus({ text: 'No mapping yet: pick a field on the right, then click its first box.' });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [form]);
+
+  // ---- draw the page, find its boxes and printed words --------------------------------------
+  useEffect(() => {
+    if (!pdf || !canvasRef.current) return;
+    let cancelled = false;
+    const canvas = canvasRef.current;
+    (async () => {
+      const dpr = window.devicePixelRatio || 1;
+      const size = await renderPage(pdf, page, canvas, zoom * dpr);
+      if (cancelled) return;
+      canvas.style.width = `${size.width * zoom}px`;
+      canvas.style.height = `${size.height * zoom}px`;
+      setPageSz(size);
+      setAnchors(await pageTextAnchors(pdf, page));
+      const cacheKey = `${formId}:${page}`;
+      let l = linesCache.current.get(cacheKey);
+      if (!l) {
+        setLines(undefined);
+        l = await detectPageLines(pdf, page);
+        linesCache.current.set(cacheKey, l);
+      }
+      if (!cancelled) setLines(l);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, page, zoom, formId]);
+
+  // ---- editing helpers ----------------------------------------------------------------------
+  const commit = useCallback((fields: Field[]) => {
+    setMapping((m) => ({ ...m, fields }));
+    setDirty(true);
+  }, []);
+
+  const selectedField = sel && sel.idx !== null ? mapping.fields[sel.idx] : undefined;
+  const selectedDef: KeyDef | undefined = sel ? form.keys.find((k) => k.key === sel.key) : undefined;
+
+  function replaceSelected(next: Field) {
+    if (!sel || sel.idx === null) return;
+    commit(mapping.fields.map((f, i) => (i === sel.idx ? next : f)));
+  }
+
+  function removeSelected() {
+    if (!sel || sel.idx === null) return;
+    commit(mapping.fields.filter((_, i) => i !== sel.idx));
+    setSel({ key: sel.key, idx: null });
+  }
+
+  const nudge = useCallback(
+    (dx: number, dy: number) => {
+      if (!sel || sel.idx === null) return;
+      const f = mapping.fields[sel.idx];
+      if (f) commit(mapping.fields.map((g, i) => (i === sel.idx ? nudgeField(g, dx, dy) : g)));
+    },
+    [sel, mapping.fields, commit],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName ?? '').toLowerCase();
+      if (['input', 'select', 'textarea'].includes(tag)) return;
+      const step = e.shiftKey ? 1 : 0.25;
+      const map: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      };
+      const d = map[e.key];
+      if (d) {
+        e.preventDefault();
+        nudge(d[0], d[1]);
+      }
+      if (e.key === 'Escape') setArmed(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [nudge]);
+
+  // ---- placing a field by clicking the page -------------------------------------------------
+  function place(x: number, y: number) {
+    if (!sel) return;
+    const def = selectedDef;
+    const type = def?.type ?? 'grid';
+    const run = lines ? findCellRun(lines, x, y) : null;
+    let field: Field;
+    let note = '';
+
+    if (type === 'grid') {
+      if (run) {
+        const g = gridFromRun(run, def?.cols, def?.rows);
+        field = { type: 'grid', key: sel.key, page, ...g } as Field;
+        if (def?.cols && g.cols < def.cols) note = ` Only ${g.cols} boxes available from there (expected ${def.cols}).`;
+      } else {
+        field = { type: 'grid', key: sel.key, page, cols: def?.cols ?? 10, rows: def?.rows ?? 1, x: r2(x), y: r2(y), cellW: 18.48, cellH: 14.52 };
+        note = ' No printed boxes found there, so I used a default grid: adjust it by hand.';
+      }
+    } else if (type === 'check') {
+      if (run) {
+        const x0 = run.colEdges[run.ci]!;
+        const y0 = run.rowEdges[run.ri]!;
+        field = { type: 'check', key: sel.key, page, x: r2(x0), y: r2(y0), w: r2(run.colEdges[run.ci + 1]! - x0), h: r2(run.rowEdges[run.ri + 1]! - y0) };
+      } else {
+        field = { type: 'check', key: sel.key, page, x: r2(x - 6), y: r2(y - 6), w: 12, h: 12 };
+        note = ' No printed box found there, so I used a 12 pt square.';
+      }
+    } else if (type === 'paragraph') {
+      if (run) {
+        const x0 = run.colEdges[run.ci]!;
+        const y0 = run.rowEdges[run.ri]!;
+        const availRows = run.rowEdges.length - 1 - run.ri;
+        field = {
+          type: 'paragraph', key: sel.key, page, x: r2(x0), y: r2(y0),
+          w: r2(run.colEdges[run.ci + 1]! - x0), lineH: r2(run.rowEdges[run.ri + 1]! - y0),
+          lines: Math.max(1, Math.min(def?.lines ?? 1, availRows)),
+        };
+      } else {
+        field = { type: 'paragraph', key: sel.key, page, x: r2(x), y: r2(y), w: 300, lineH: 14.5, lines: def?.lines ?? 3 };
+        note = ' No printed lines found there: adjust by hand.';
+      }
+    } else {
+      field = { type: 'text', key: sel.key, page, x: r2(x), y: r2(y - 7), w: 200, h: 14 };
+    }
+
+    if (sel.idx !== null && !addNew) {
+      commit(mapping.fields.map((f, i) => (i === sel.idx ? field : f)));
+      setSel({ key: sel.key, idx: sel.idx });
+    } else {
+      commit([...mapping.fields, field]);
+      setSel({ key: sel.key, idx: mapping.fields.length });
+    }
+    setArmed(false);
+    setAddNew(false);
+    setStatus({ text: `Placed ${sel.key}.${note}`, bad: !!note });
+  }
+
+  function onPageClick(e: React.MouseEvent<SVGSVGElement>) {
+    if (!armed) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    place((e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom);
+  }
+
+  function pickKey(key: string) {
+    const idx = mapping.fields.findIndex((f) => f.key === key);
+    setSel({ key, idx: idx >= 0 ? idx : null });
+    setAddNew(false);
+    if (idx >= 0) {
+      setArmed(false);
+      setPage(mapping.fields[idx]!.page);
+    } else {
+      const def = form.keys.find((k) => k.key === key);
+      if (def) setPage(def.page);
+      setArmed(true);
+    }
+  }
+
+  // ---- save / export / import / preview -----------------------------------------------------
+  async function save() {
+    const checked = validateMapping(mapping);
+    if (!checked.mapping) return setStatus({ text: `Not saved: ${checked.issues[0]}`, bad: true });
+    await saveMappingOverride(form.id, checked.mapping);
+    setDirty(false);
+    setStatus({ text: 'Saved in this browser. The app now uses it for printing. Export to keep a copy.' });
+  }
+
+  function exportJson() {
+    const url = URL.createObjectURL(new Blob([formatMapping(mapping)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${form.id}.mapping.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importJson(file: File) {
+    try {
+      const checked = validateMapping(JSON.parse(await file.text()));
+      if (!checked.mapping) return setStatus({ text: `Invalid mapping: ${checked.issues[0]}`, bad: true });
+      setMapping(checked.mapping);
+      setDirty(true);
+      setStatus({ text: `Imported ${checked.mapping.fields.length} fields. Save to use them.` });
+    } catch {
+      setStatus({ text: 'That file is not valid JSON', bad: true });
+    }
+  }
+
+  async function resetToBundled() {
+    if (!confirm('Discard the saved calibration in this browser and go back to the mapping shipped with the app?')) return;
+    await clearMappingOverride(form.id);
+    try {
+      setMapping(await loadMapping(form));
+    } catch {
+      setMapping(emptyMapping(form.id));
+    }
+    setDirty(false);
+    setStatus({ text: 'Back to the bundled mapping.' });
+  }
+
+  async function preview(kind: 'sample' | 'boxes') {
+    if (!pdfBytes) return;
+    const values = kind === 'boxes' ? stressValues(mapping) : form.buildValues(form.sampleClient());
+    const settings = await loadPrintSettings(form.id);
+    const { bytes, warnings } = await fillForm(pdfBytes, mapping, values, { settings, debug: kind === 'boxes' });
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' })));
+    setStatus(warnings.length ? { text: `Preview made. ${warnings.length} warnings, e.g. ${warnings[0]!.key}: ${warnings[0]!.message}`, bad: true } : { text: 'Preview made.' });
+  }
+
+  // ---- derived ------------------------------------------------------------------------------
+  const mappedKeys = useMemo(() => new Set(mapping.fields.map((f) => f.key)), [mapping.fields]);
+  const sections = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const out = new Map<string, KeyDef[]>();
+    for (const k of form.keys) {
+      if (onlyUnmapped && mappedKeys.has(k.key)) continue;
+      if (q && !k.label.toLowerCase().includes(q) && !k.key.toLowerCase().includes(q)) continue;
+      out.set(k.section, [...(out.get(k.section) ?? []), k]);
+    }
+    return [...out.entries()];
+  }, [form.keys, filter, onlyUnmapped, mappedKeys]);
+  const extraKeys = useMemo(
+    () => [...mappedKeys].filter((k) => !form.keys.some((d) => d.key === k)),
+    [mappedKeys, form.keys],
+  );
+
+  const pageCount = pdf?.numPages ?? 0;
+  const onPage = mapping.fields.map((f, i) => ({ f, i })).filter(({ f }) => f.page === page);
+
+  return (
+    <div className="cal">
+      <div className="cal-stage">
+        <div className="row cal-bar">
+          <select value={formId} onChange={(e) => setFormId(e.target.value)}>
+            {FORMS.map((f) => (
+              <option key={f.id} value={f.id}>{f.title}</option>
+            ))}
+          </select>
+          <button className="ghost" disabled={page <= 0} onClick={() => setPage(page - 1)}>‹</button>
+          <span data-testid="page-label">Page {page + 1} / {pageCount || '…'}</span>
+          <button className="ghost" disabled={page + 1 >= pageCount} onClick={() => setPage(page + 1)}>›</button>
+          <label className="meta">Zoom <input type="range" min={0.8} max={2.4} step={0.1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} /></label>
+          <label className="meta"><input type="checkbox" checked={showAnchors} onChange={(e) => setShowAnchors(e.target.checked)} /> Printed words</label>
+          <label className="meta"><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> Detected lines</label>
+        </div>
+        {status && <p className={`msg ${status.bad ? 'bad' : ''}`} data-testid="status">{status.text}</p>}
+        {armed && sel && (
+          <p className="msg ok" data-testid="armed">Click the first box of “{selectedDef?.label ?? sel.key}” on the page (Esc to cancel).</p>
+        )}
+
+        <div className="cal-page" style={{ width: pageSz.width * zoom, height: pageSz.height * zoom }}>
+          <canvas ref={canvasRef} />
+          <svg
+            data-testid="overlay"
+            viewBox={`0 0 ${pageSz.width} ${pageSz.height}`}
+            width={pageSz.width * zoom}
+            height={pageSz.height * zoom}
+            className={armed ? 'armed' : ''}
+            onClick={onPageClick}
+          >
+            {showLines && lines && (
+              <g stroke="#16a34a" strokeWidth={0.4} opacity={0.8}>
+                {lines.v.map((v, i) => <line key={`v${i}`} x1={v.x} x2={v.x} y1={v.y0} y2={v.y1} />)}
+                {lines.h.map((h, i) => <line key={`h${i}`} y1={h.y} y2={h.y} x1={h.x0} x2={h.x1} />)}
+              </g>
+            )}
+            {showAnchors && anchors.map((a, i) => (
+              <rect key={i} x={a.x} y={a.y} width={a.w} height={a.h} fill="#facc15" opacity={0.35} pointerEvents="none" />
+            ))}
+            {onPage.map(({ f, i }) => {
+              const b = fieldBounds(f);
+              const active = sel?.idx === i;
+              return (
+                <g key={i} onClick={(e) => { if (!armed) { e.stopPropagation(); setSel({ key: f.key, idx: i }); } }} style={{ cursor: armed ? 'crosshair' : 'pointer' }}>
+                  <rect
+                    data-field={f.key}
+                    x={b.x} y={b.y} width={b.w} height={b.h}
+                    fill={active ? 'rgba(220,38,38,0.12)' : 'rgba(37,99,235,0.10)'}
+                    stroke={active ? '#dc2626' : '#2563eb'}
+                    strokeWidth={active ? 0.9 : 0.5}
+                  />
+                  {f.type === 'grid' && active && (() => {
+                    const g = resolveGrid(f);
+                    return g.colEdges.map((x, c) => <line key={c} x1={x} x2={x} y1={b.y} y2={b.y + b.h} stroke="#dc2626" strokeWidth={0.3} />);
+                  })()}
+                  {active && <text x={b.x} y={b.y - 1.5} fontSize={4.5} fill="#dc2626">{f.key}</text>}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+
+      <aside className="cal-side">
+        <div className="row">
+          <button onClick={save} disabled={!dirty} data-testid="save">Save{dirty ? ' •' : ''}</button>
+          <button className="ghost" onClick={exportJson}>Export JSON</button>
+          <label className="ghost-btn">Import<input type="file" accept="application/json" hidden onChange={(e) => e.target.files?.[0] && importJson(e.target.files[0])} /></label>
+        </div>
+        <div className="row">
+          <button className="ghost" onClick={() => preview('sample')}>Preview: sample client</button>
+          <button className="ghost" onClick={() => preview('boxes')}>Preview: fill every box</button>
+        </div>
+
+        {sel && (
+          <section className="card" data-testid="editor">
+            <strong>{selectedDef?.label ?? sel.key}</strong>
+            <div className="meta">{sel.key}</div>
+            {selectedField ? (
+              <>
+                <FieldEditor field={selectedField} onChange={replaceSelected} />
+                <div className="row nudge">
+                  <span className="meta">Nudge (Shift = 1 pt)</span>
+                  <button className="ghost" onClick={() => nudge(-0.25, 0)}>←</button>
+                  <button className="ghost" onClick={() => nudge(0, -0.25)}>↑</button>
+                  <button className="ghost" onClick={() => nudge(0, 0.25)}>↓</button>
+                  <button className="ghost" onClick={() => nudge(0.25, 0)}>→</button>
+                </div>
+                <div className="row">
+                  <button className="ghost" onClick={() => { setArmed(true); setAddNew(false); }}>Re-place</button>
+                  <button className="ghost" onClick={() => { setArmed(true); setAddNew(true); }}>Add another box</button>
+                  <button className="danger" onClick={removeSelected}>Remove</button>
+                </div>
+              </>
+            ) : (
+              <button onClick={() => setArmed(true)}>Place on page</button>
+            )}
+          </section>
+        )}
+
+        <div className="row">
+          <input placeholder="Filter fields" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <label className="meta"><input type="checkbox" checked={onlyUnmapped} onChange={(e) => setOnlyUnmapped(e.target.checked)} /> Unplaced only</label>
+        </div>
+        <div className="meta" data-testid="progress">{[...mappedKeys].filter((k) => form.keys.some((d) => d.key === k)).length} of {form.keys.length} placed</div>
+
+        <div className="cal-list">
+          {sections.map(([section, keys]) => (
+            <div key={section}>
+              <div className="cal-section">Section {section}</div>
+              {keys.map((k) => (
+                <button
+                  key={k.key}
+                  className={`cal-key ${sel?.key === k.key ? 'on' : ''}`}
+                  onClick={() => pickKey(k.key)}
+                  data-key={k.key}
+                >
+                  <span className={mappedKeys.has(k.key) ? 'ok' : 'meta'}>{mappedKeys.has(k.key) ? '●' : '○'}</span> {k.label}
+                  <span className="meta"> · p{k.page + 1}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+          {extraKeys.length > 0 && (
+            <div>
+              <div className="cal-section">Not in the key list</div>
+              {extraKeys.map((k) => <button key={k} className="cal-key" onClick={() => pickKey(k)}>{k}</button>)}
+            </div>
+          )}
+        </div>
+        <button className="danger" onClick={resetToBundled}>Reset to bundled mapping</button>
+      </aside>
+
+      {previewUrl && (
+        <div className="cal-preview">
+          <div className="row">
+            <strong>Preview</strong>
+            <a href={previewUrl} target="_blank" rel="noreferrer">Open in new tab</a>
+            <button className="ghost" onClick={() => setPreviewUrl(undefined)}>Close</button>
+          </div>
+          <iframe title="Preview" src={previewUrl} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------------------------------
+
+function Num({ label, value, onChange, step = 0.25, disabled }: { label: string; value: number | undefined; onChange: (n: number) => void; step?: number; disabled?: boolean }) {
+  return (
+    <label className="num">
+      <span>{label}</span>
+      <input type="number" step={step} value={value ?? ''} disabled={disabled} onChange={(e) => e.target.value !== '' && onChange(Number(e.target.value))} />
+    </label>
+  );
+}
+
+function FieldEditor({ field, onChange }: { field: Field; onChange: (f: Field) => void }) {
+  const set = <K extends string>(k: K, v: number) => onChange({ ...field, [k]: v } as Field);
+  if (field.type === 'grid') {
+    const irregularX = !!field.colEdges;
+    const irregularY = !!field.rowEdges;
+    return (
+      <div className="nums">
+        <Num label="x" value={field.x} onChange={(n) => set('x', n)} disabled={irregularX} />
+        <Num label="y" value={field.y} onChange={(n) => set('y', n)} disabled={irregularY} />
+        <Num label="box w" value={field.cellW} onChange={(n) => set('cellW', n)} disabled={irregularX} />
+        <Num label="box h" value={field.cellH} onChange={(n) => set('cellH', n)} disabled={irregularY} />
+        <Num label="cols" value={field.cols} step={1} onChange={(n) => set('cols', n)} disabled={irregularX} />
+        <Num label="rows" value={field.rows ?? 1} step={1} onChange={(n) => set('rows', n)} disabled={irregularY} />
+        <Num label="font" value={field.size ?? 10} step={0.5} onChange={(n) => set('size', n)} />
+        <label className="meta" style={{ gridColumn: '1 / -1' }}>
+          <input type="checkbox" checked={!!field.clear} onChange={(e) => onChange({ ...field, clear: e.target.checked })} /> Cover printed letters in the boxes
+        </label>
+        {(irregularX || irregularY) && <div className="meta" style={{ gridColumn: '1 / -1' }}>Irregular boxes: positions are fixed edges. Use the nudge buttons.</div>}
+      </div>
+    );
+  }
+  if (field.type === 'check') {
+    return (
+      <div className="nums">
+        <Num label="x" value={field.x} onChange={(n) => set('x', n)} />
+        <Num label="y" value={field.y} onChange={(n) => set('y', n)} />
+        <Num label="w" value={field.w} onChange={(n) => set('w', n)} />
+        <Num label="h" value={field.h} onChange={(n) => set('h', n)} />
+      </div>
+    );
+  }
+  if (field.type === 'text') {
+    return (
+      <div className="nums">
+        <Num label="x" value={field.x} onChange={(n) => set('x', n)} />
+        <Num label="y" value={field.y} onChange={(n) => set('y', n)} />
+        <Num label="w" value={field.w} onChange={(n) => set('w', n)} />
+        <Num label="h" value={field.h} onChange={(n) => set('h', n)} />
+        <Num label="font" value={field.size ?? 9} step={0.5} onChange={(n) => set('size', n)} />
+      </div>
+    );
+  }
+  return (
+    <div className="nums">
+      <Num label="x" value={field.x} onChange={(n) => set('x', n)} />
+      <Num label="y" value={field.y} onChange={(n) => set('y', n)} />
+      <Num label="w" value={field.w} onChange={(n) => set('w', n)} />
+      <Num label="line h" value={field.lineH} onChange={(n) => set('lineH', n)} />
+      <Num label="lines" value={field.lines} step={1} onChange={(n) => set('lines', n)} />
+      <Num label="font" value={field.size ?? 9} step={0.5} onChange={(n) => set('size', n)} />
+    </div>
+  );
+}
+
+=== FILE: src/index.css ===
+:root {
+  --green: #14532d;
+  --bg: #f6f7f5;
+  --card: #ffffff;
+  --line: #d9ded8;
+  --text: #1c211d;
+  --muted: #5d675f;
+  --bad: #b42318;
+  --warn: #946200;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+header h1 { margin: 0; font-size: 1.4rem; color: var(--green); }
+header p { margin: 4px 0 16px; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+input { flex: 1; min-width: 160px; }
+button { cursor: pointer; background: var(--green); color: #fff; border-color: var(--green); }
+button.ghost { background: #fff; color: var(--green); }
+button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
+.client { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.client h3 { margin: 0 0 2px; font-size: 1rem; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.pill { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--green); }
+.msg { margin: 8px 0 0; font-size: 0.9rem; }
+
+/* ---- navigation ---- */
+.nav { display: flex; gap: 6px; margin-bottom: 12px; }
+.nav button { background: #fff; color: var(--green); }
+.nav button.on { background: var(--green); color: #fff; }
+.wrap.wide { max-width: none; padding: 8px 12px; }
+.ghost-btn { cursor: pointer; padding: 8px 10px; border: 1px solid var(--green); color: var(--green); border-radius: 8px; background: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- calibration tool ---- */
+.cal { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start; }
+.cal-stage { min-width: 0; overflow: auto; max-height: calc(100vh - 90px); }
+.cal-bar { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0; }
+.cal-bar select { max-width: 280px; }
+.cal-page { position: relative; margin-top: 8px; box-shadow: 0 0 0 1px var(--line); }
+.cal-page canvas, .cal-page svg { position: absolute; left: 0; top: 0; }
+.cal-page svg.armed { cursor: crosshair; }
+.cal-side { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 90px); }
+.cal-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; min-height: 120px; flex: 1; }
+.cal-section { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 6px 8px 2px; background: #f0f3ef; position: sticky; top: 0; }
+.cal-key { display: block; width: 100%; text-align: left; background: #fff; color: var(--text); border: 0; border-bottom: 1px solid #eef1ed; border-radius: 0; padding: 5px 8px; font-size: 0.85rem; }
+.cal-key.on { background: #e7f3ea; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.num { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--muted); }
+.num input { min-width: 0; width: 100%; padding: 4px 6px; }
+.nudge { align-items: center; }
+.cal-preview { position: fixed; inset: 3vh 3vw; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cal-preview iframe { flex: 1; border: 0; }
+input[type='checkbox'], input[type='range'], input[type='file'] { flex: none; min-width: 0; padding: 0; }
+.cal-bar label, .cal .row label { display: inline-flex; align-items: center; gap: 4px; }
+
+=== FILE: src/engine/fillPdf.test.ts ===
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { describe, expect, it } from 'vitest';
+import { fillForm, stressValues } from './fillPdf';
+import type { Mapping } from './mapping';
+import { DEFAULT_PRINT, computeTransform } from './printSettings';
+
+/** A 2-page Letter "form" with some printed text, so merged vs overlay can be told apart. */
+async function blankForm(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < 2; i++) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`BLANKFORM${i + 1}`, { x: 50, y: 700, size: 14, font });
+  }
+  return doc.save();
+}
+
+const mapping: Mapping = {
+  form: 't',
+  version: 1,
+  fields: [
+    { type: 'grid', key: 'name', page: 0, cols: 5, rows: 2, x: 100, y: 100, cellW: 10, cellH: 10 },
+    { type: 'check', key: 'tick', page: 0, x: 200, y: 100, w: 10, h: 10 },
+    { type: 'text', key: 'line', page: 0, x: 100, y: 200, w: 120, h: 12 },
+    { type: 'paragraph', key: 'para', page: 0, x: 100, y: 300, w: 150, lineH: 12, lines: 2 },
+    { type: 'grid', key: 'second', page: 1, cols: 4, x: 50, y: 50, cellW: 12, cellH: 12 },
+  ],
+};
+
+async function textItems(bytes: Uint8Array, pageNo: number) {
+  const doc = await pdfjs.getDocument({ data: bytes.slice(), useSystemFonts: true, verbosity: 0 }).promise;
+  const page = await doc.getPage(pageNo);
+  const content = await page.getTextContent();
+  return content.items
+    .filter((i) => 'str' in i)
+    .map((i) => {
+      const t = (i as { str: string; transform: number[] }).transform;
+      return { str: (i as { str: string }).str, x: t[4] as number, y: t[5] as number };
+    });
+}
+
+describe('fillForm', () => {
+  it('outputs A4 pages with the blank form merged in', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'KOFI' });
+    const out = await PDFDocument.load(bytes);
+    expect(out.getPageCount()).toBe(2);
+    const { width, height } = out.getPage(0).getSize();
+    expect(width).toBeCloseTo(595.276, 2);
+    expect(height).toBeCloseTo(841.89, 2);
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).toContain('BLANKFORM1');
+  });
+
+  it('places each grid character at the centre of its box, with the page transform applied', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'KOFI' });
+    const items = await textItems(bytes, 1);
+    const T = computeTransform(DEFAULT_PRINT, 612, 792);
+    const size = 7.2; // min(10, cellH 10 * .72, cellW 10 * .9)
+    const font = await (async () => {
+      const d = await PDFDocument.create();
+      return d.embedFont(StandardFonts.Helvetica);
+    })();
+    // "K" is the first box: centre x = 105, centre y = 105
+    const k = items.find((i) => i.str.startsWith('K'))!;
+    const expectedX = T.ox + (105 - font.widthOfTextAtSize('K', size) / 2) * T.s;
+    const expectedY = T.outH - (T.oy + (105 + (0.716 * size) / 2) * T.s);
+    expect(k.x).toBeCloseTo(expectedX, 0);
+    expect(k.y).toBeCloseTo(expectedY, 0);
+    // "I" (4th char) is 30pt right of "K" in form space
+    const iItem = items.find((i) => i.str === 'I')!;
+    expect(iItem.x - k.x).toBeGreaterThan(29 * T.s - 2);
+    expect(iItem.x - k.x).toBeLessThan(31 * T.s + 2);
+  });
+
+  it('wraps onto the second row and skips spaces', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'AB CDEFGH' });
+    const items = await textItems(bytes, 1);
+    const a = items.find((i) => i.str.startsWith('A'))!;
+    const f = items.find((i) => i.str.startsWith('F'))!;
+    const T = computeTransform(DEFAULT_PRINT, 612, 792);
+    // "AB" row 1; "CDEFG" (5 cols) cannot fit after "AB", so it starts row 2; "F" is 3rd on row 2.
+    expect(a.y - f.y).toBeCloseTo(10 * T.s, 0);
+  });
+
+  it('overlay mode leaves the printed form out', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'KOFI' }, { settings: { ...DEFAULT_PRINT, mode: 'overlay' } });
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).not.toContain('BLANKFORM');
+    expect(all).toContain('K');
+  });
+
+  it('draws ticks, text lines and paragraphs, and only for the requested pages', async () => {
+    const { bytes, warnings } = await fillForm(
+      await blankForm(),
+      mapping,
+      { tick: true, line: 'HELLO LINE', para: 'ONE TWO THREE FOUR FIVE SIX SEVEN', second: 'ZZ' },
+      { pages: [0] },
+    );
+    expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).toContain('HELLO LINE');
+    expect(all).toContain('ONE TWO');
+    expect(all).not.toContain('ZZ');
+    expect(warnings.map((w) => w.key)).not.toContain('tick');
+  });
+
+  it('warns about truncation, unprintable characters and values with no place on the form', async () => {
+    const { warnings } = await fillForm(await blankForm(), mapping, {
+      name: 'THIS NAME IS FAR TOO LONG FOR TWO ROWS OF FIVE',
+      line: 'A漢B',
+      nowhere: 'X',
+      emptyIsIgnored: '',
+    });
+    const msgs = warnings.map((w) => `${w.key}: ${w.message}`).join('\n');
+    expect(msgs).toMatch(/name: Too long for 5×2 boxes/);
+    expect(msgs).toMatch(/line: Characters not printable/);
+    expect(msgs).toMatch(/nowhere: .*not mapped/);
+    expect(msgs).not.toMatch(/emptyIsIgnored/);
+  });
+
+  it('debug mode labels fields with their keys', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, {}, { debug: true, pages: [0] });
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).toContain('name');
+    expect(all).toContain('para');
+  });
+});
+
+describe('stressValues', () => {
+  it('gives every mapped field something to draw', () => {
+    const v = stressValues(mapping);
+    expect(Object.keys(v).sort()).toEqual(['line', 'name', 'para', 'second', 'tick']);
+    expect(v.tick).toBe(true);
+    expect(String(v.name)).toHaveLength(10);
+  });
+});
+
+=== FILE: src/engine/gridDetect.test.ts ===
+import { describe, expect, it } from 'vitest';
+import { detectLines, findCellRun, gridFromRun, type PageLines, type RGBA } from './gridDetect';
+
+/** Draw a synthetic page: white, with 1px black lines. */
+function page(w: number, h: number, vlines: [number, number, number][], hlines: [number, number, number][]): RGBA {
+  const data = new Uint8ClampedArray(w * h * 4).fill(255);
+  const dot = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    data[i] = data[i + 1] = data[i + 2] = 0;
+  };
+  for (const [x, y0, y1] of vlines) for (let y = y0; y <= y1; y++) dot(x, y);
+  for (const [y, x0, x1] of hlines) for (let x = x0; x <= x1; x++) dot(x, y);
+  return { data, width: w, height: h };
+}
+
+describe('detectLines', () => {
+  it('finds long lines at the right positions (in points) and ignores short strokes', () => {
+    // scale 2: pixel 40 = 20pt
+    const img = page(200, 100, [[40, 10, 60], [80, 10, 60], [120, 30, 36]], [[10, 40, 120], [60, 40, 120]]);
+    const r = detectLines(img, 2, { minLenPt: 10 });
+    expect(r.v.map((l) => l.x)).toEqual([20.25, 40.25]);
+    expect(r.h.map((l) => l.y)).toEqual([5.25, 30.25]);
+    expect(r.v[0]).toMatchObject({ y0: 5, y1: 30.5 });
+  });
+  it('merges a 2px-thick line into one', () => {
+    const img = page(100, 100, [[30, 0, 80], [31, 0, 80]], []);
+    expect(detectLines(img, 1, { minLenPt: 10 }).v).toHaveLength(1);
+  });
+});
+
+/** A 5 x 3 grid of 10pt x 8pt boxes starting at (100, 50), plus a wider label cell to its left. */
+const lines: PageLines = {
+  v: [60, 100, 110, 120, 130, 140, 150].map((x) => ({ x, y0: 50, y1: 74 })),
+  h: [50, 58, 66, 74].map((y) => ({ y, x0: 60, x1: 150 })),
+};
+
+describe('findCellRun', () => {
+  it('finds the run of equal boxes and the rows stacked under the click', () => {
+    const run = findCellRun(lines, 125, 54)!;
+    expect(run.colEdges).toEqual([100, 110, 120, 130, 140, 150]);
+    expect(run.rowEdges).toEqual([50, 58, 66, 74]);
+    expect(run.ci).toBe(2);
+    expect(run.ri).toBe(0);
+  });
+  it('treats the differently sized label cell as its own run', () => {
+    const run = findCellRun(lines, 80, 54)!;
+    expect(run.colEdges).toEqual([60, 100]);
+  });
+  it('returns null outside any box', () => {
+    expect(findCellRun(lines, 300, 54)).toBeNull();
+    expect(findCellRun(lines, 125, 10)).toBeNull();
+  });
+});
+
+describe('gridFromRun', () => {
+  const run = findCellRun(lines, 115, 62)!; // 2nd box of the 2nd row
+  it('starts at the clicked box and limits to what exists', () => {
+    expect(gridFromRun(run, 3, 1)).toEqual({ cols: 3, rows: 1, x: 110, cellW: 10, y: 58, cellH: 8 });
+    expect(gridFromRun(run, 99, 99)).toMatchObject({ cols: 4, rows: 2 });
+  });
+  it('uses explicit edges for irregular boxes', () => {
+    const odd: PageLines = {
+      v: [0, 10, 25, 45].map((x) => ({ x, y0: 0, y1: 20 })),
+      h: [0, 10].map((y) => ({ y, x0: 0, x1: 45 })),
+    };
+    const g = gridFromRun({ colEdges: [0, 10, 25, 45], rowEdges: [0, 10], ci: 0, ri: 0 }, 3, 1);
+    expect(odd.v).toHaveLength(4);
+    expect(g.colEdges).toEqual([0, 10, 25, 45]);
+    expect(g.x).toBeUndefined();
+  });
+});
+
+=== FILE: src/engine/mapping.test.ts ===
+import { describe, expect, it } from 'vitest';
+import { fieldBounds, formatMapping, nudgeField, resolveGrid, validateMapping, type GridField } from './mapping';
+
+const grid: GridField = { type: 'grid', key: 'a', page: 0, cols: 3, rows: 2, x: 10, y: 20, cellW: 5, cellH: 4 };
+
+describe('resolveGrid', () => {
+  it('expands a uniform grid into edges', () => {
+    const g = resolveGrid(grid);
+    expect(g.colEdges).toEqual([10, 15, 20, 25]);
+    expect(g.rowEdges).toEqual([20, 24, 28]);
+  });
+  it('prefers explicit edges and checks their length', () => {
+    expect(resolveGrid({ ...grid, colEdges: [0, 1, 3, 6] }).colEdges).toEqual([0, 1, 3, 6]);
+    expect(() => resolveGrid({ ...grid, colEdges: [0, 1, 2] })).toThrow(/expected 4/);
+  });
+  it('rejects a grid with no geometry', () => {
+    expect(() => resolveGrid({ type: 'grid', key: 'a', page: 0, cols: 2 })).toThrow(/needs column edges/);
+  });
+});
+
+describe('validateMapping', () => {
+  const good = { form: 'f', version: 1, fields: [grid, { type: 'check', key: 'c', page: 0, x: 1, y: 2, w: 3, h: 3 }] };
+  it('accepts a good mapping', () => {
+    expect(validateMapping(good).mapping?.fields).toHaveLength(2);
+  });
+  it('reports schema problems with a path', () => {
+    const r = validateMapping({ ...good, fields: [{ type: 'check', key: 'c', page: 0 }] });
+    expect(r.mapping).toBeUndefined();
+    expect(r.issues.join(' ')).toMatch(/fields\.0/);
+  });
+  it('reports a grid that cannot be resolved', () => {
+    const r = validateMapping({ ...good, fields: [{ type: 'grid', key: 'g', page: 0, cols: 2 }] });
+    expect(r.issues[0]).toMatch(/g/);
+  });
+  it('rejects an unknown version', () => {
+    expect(validateMapping({ ...good, version: 2 }).mapping).toBeUndefined();
+  });
+});
+
+describe('field helpers', () => {
+  it('measures bounds', () => {
+    expect(fieldBounds(grid)).toEqual({ x: 10, y: 20, w: 15, h: 8 });
+    expect(fieldBounds({ type: 'paragraph', key: 'p', page: 0, x: 1, y: 2, w: 30, lineH: 5, lines: 4 })).toEqual({ x: 1, y: 2, w: 30, h: 20 });
+  });
+  it('nudges uniform and edge-based grids', () => {
+    expect(nudgeField(grid, 1, -2)).toMatchObject({ x: 11, y: 18 });
+    const e = nudgeField({ ...grid, colEdges: [0, 1, 2, 3], rowEdges: [0, 1, 2] }, 5, 5) as GridField;
+    expect(e.colEdges).toEqual([5, 6, 7, 8]);
+    expect(e.rowEdges).toEqual([5, 6, 7]);
+  });
+  it('formats one field per line and round-trips', () => {
+    const m = validateMapping(JSON.parse(formatMapping({ form: 'f', version: 1, fields: [grid] }))).mapping;
+    expect(m?.fields[0]).toEqual(grid);
+    expect(formatMapping({ form: 'f', version: 1, fields: [grid, grid] }).split('\n').filter((l) => l.startsWith('  {'))).toHaveLength(2);
+  });
+});
+
+=== FILE: src/engine/mappingStore.test.ts ===
+import { beforeEach, describe, expect, it } from 'vitest';
+import { db } from '../db/db';
+import type { Mapping } from './mapping';
+import { clearMappingOverride, loadMapping, loadMappingOverride, saveMappingOverride } from './mappingStore';
+
+const m: Mapping = { form: 'form-x', version: 1, fields: [{ type: 'check', key: 'k', page: 0, x: 1, y: 2, w: 3, h: 3 }] };
+
+beforeEach(async () => {
+  await db.settings.clear();
+});
+
+describe('mapping overrides', () => {
+  it('saves, loads (without touching the network) and clears', async () => {
+    expect(await loadMappingOverride('form-x')).toBeUndefined();
+    await saveMappingOverride('form-x', m);
+    expect(await loadMappingOverride('form-x')).toEqual(m);
+    expect(await loadMapping({ id: 'form-x', mappingUrl: 'http://invalid.test/none.json' })).toEqual(m);
+    await clearMappingOverride('form-x');
+    expect(await loadMappingOverride('form-x')).toBeUndefined();
+  });
+  it('ignores a corrupt override', async () => {
+    await db.settings.put({ key: 'mapping:form-x', value: { nonsense: true } });
+    expect(await loadMappingOverride('form-x')).toBeUndefined();
+  });
+});
+
+=== FILE: src/engine/printSettings.test.ts ===
+import { beforeEach, describe, expect, it } from 'vitest';
+import { db } from '../db/db';
+import { A4, DEFAULT_PRINT, computeTransform, loadPrintSettings, savePrintSettings } from './printSettings';
+
+beforeEach(async () => {
+  await db.settings.clear();
+});
+
+describe('computeTransform', () => {
+  it('fits a Letter page onto A4 uniformly and centres it', () => {
+    const T = computeTransform(DEFAULT_PRINT, 612, 792);
+    expect([T.outW, T.outH]).toEqual(A4);
+    expect(T.s).toBeCloseTo(595.276 / 612, 5); // width is the limiting side
+    expect(T.ox).toBeCloseTo(0, 5);
+    expect(T.oy).toBeCloseTo((841.89 - 792 * T.s) / 2, 5);
+  });
+  it('keeps the original size when asked', () => {
+    expect(computeTransform({ ...DEFAULT_PRINT, paper: 'original' }, 612, 792)).toEqual({ outW: 612, outH: 792, s: 1, ox: 0, oy: 0 });
+  });
+  it('applies offsets and extra scale', () => {
+    const T = computeTransform({ ...DEFAULT_PRINT, paper: 'original', offsetX: 5, offsetY: -3, scale: 0.5 }, 612, 792);
+    expect(T.s).toBe(0.5);
+    expect(T.ox).toBeCloseTo((612 - 306) / 2 + 5, 5);
+    expect(T.oy).toBeCloseTo((792 - 396) / 2 - 3, 5);
+  });
+});
+
+describe('print settings storage', () => {
+  it('returns defaults until saved, then the saved values merged over defaults', async () => {
+    expect(await loadPrintSettings('form-a')).toEqual(DEFAULT_PRINT);
+    await savePrintSettings('form-a', { ...DEFAULT_PRINT, offsetX: 2.5, mode: 'overlay' });
+    expect(await loadPrintSettings('form-a')).toMatchObject({ offsetX: 2.5, mode: 'overlay', paper: 'a4' });
+    expect(await loadPrintSettings('form-3')).toEqual(DEFAULT_PRINT);
+  });
+});
+
+=== FILE: src/engine/text.test.ts ===
+import { describe, expect, it } from 'vitest';
+import { sanitizeForPdf, wrapGrid } from './text';
+
+describe('sanitizeForPdf', () => {
+  it('leaves plain ASCII alone', () => {
+    expect(sanitizeForPdf('KOFI MENSAH 12/B').text).toBe('KOFI MENSAH 12/B');
+  });
+  it('maps Ghanaian letters and strips accents', () => {
+    expect(sanitizeForPdf('ƐDƐM Ɔ').text).toBe('EDEM O');
+    expect(sanitizeForPdf('José Zoë').text).toBe('Jose Zoe');
+  });
+  it('replaces anything else with ? and says so', () => {
+    const r = sanitizeForPdf('A漢B');
+    expect(r.text).toBe('A?B');
+    expect(r.replaced).toEqual(['漢']);
+  });
+  it('turns curly quotes and tabs into safe characters', () => {
+    expect(sanitizeForPdf('O’NEIL\tX').text).toBe("O'NEIL X");
+  });
+});
+
+describe('wrapGrid', () => {
+  it('cuts a single row at the box count', () => {
+    expect(wrapGrid('ABCDEFGHIJ', 4, 1)).toEqual({ lines: ['ABCD'], truncated: true });
+    expect(wrapGrid('ABC', 4, 1)).toEqual({ lines: ['ABC'], truncated: false });
+  });
+  it('keeps words together across rows and drops the space at a wrap', () => {
+    const r = wrapGrid('KOFI AND SONS FARM', 10, 3);
+    expect(r.lines).toEqual(['KOFI AND', 'SONS FARM']);
+    expect(r.truncated).toBe(false);
+  });
+  it('splits a word longer than a row', () => {
+    expect(wrapGrid('ABCDEFGHIJKLM', 5, 3).lines).toEqual(['ABCDE', 'FGHIJ', 'KLM']);
+  });
+  it('flags overflow past the last row', () => {
+    const r = wrapGrid('ONE TWO THREE FOUR FIVE SIX', 7, 2);
+    expect(r.lines).toEqual(['ONE TWO', 'THREE']);
+    expect(r.truncated).toBe(true);
+  });
+  it('collapses extra whitespace', () => {
+    expect(wrapGrid('  A   B ', 10, 2).lines).toEqual(['A B']);
+  });
+});
+
+=== FILE: src/forms/formA/formA.test.ts ===
+import { describe, expect, it } from 'vitest';
+import type { ClientDoc } from '../../domain/client';
+import { sampleSoleClient } from '../sample';
+import { FORM_A_KEYS } from './keys';
+import { buildFormAValues } from './values';
+
+describe('Form A key list', () => {
+  it('has unique keys', () => {
+    const keys = FORM_A_KEYS.map((k) => k.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe('buildFormAValues', () => {
+  const v = buildFormAValues(sampleSoleClient());
+
+  it('writes text in block capitals', () => {
+    expect(v['business.name']).toBe('KOFI AND SONS FRESH FARM PRODUCE AND GENERAL MERCHANDISE');
+    expect(v['proprietor.firstName']).toBe('KOFI');
+    expect(v['contact.email']).toBe('INFO@KOFIFRESH.EXAMPLE.COM');
+    expect(v['declaration.name']).toBe('KOFI ASANTE MENSAH');
+  });
+
+  it('formats identifiers for the boxes', () => {
+    expect(v['proprietor.ghanaCard']).toBe('123456789-0');
+    expect(v['proprietor.tin']).toBe('GHA1234567890');
+    expect(v['proprietor.dob']).toBe('14051990');
+    expect(v['commencement.date']).toBe('01122026');
+    expect(v['office.digitalAddress']).toBe('WS-143-6447');
+    expect(v['proprietor.mobile1']).toBe('0244123456');
+    expect(v['msme.revenue']).toBe('50000');
+    expect(v['msme.employees']).toBe('3');
+  });
+
+  it('sets the right tick boxes', () => {
+    expect(v['sector.Food Industry']).toBe(true);
+    expect(v['sector.Commerce/ Trading']).toBe(true);
+    expect(v['sector.Legal']).toBe(false);
+    expect(v['proprietor.title.mr']).toBe(true);
+    expect(v['proprietor.title.mrs']).toBe(false);
+    expect(v['proprietor.gender.male']).toBe(true);
+    expect(v['premises.rented']).toBe(true);
+    expect(v['bop.later']).toBe(true);
+    expect(v['bop.now']).toBe(false);
+    expect(v['principal.same']).toBe(true);
+    expect(v['postal.type.poBox']).toBe(true);
+    expect(v['proprietor.withoutTin']).toBe(false);
+  });
+
+  it('leaves the principal place blank when it is the same as the registered office', () => {
+    expect(v['principal.houseNo']).toBeUndefined();
+  });
+
+  it('fills the principal place when it differs', () => {
+    const doc = sampleSoleClient();
+    Object.assign(doc.registration, {
+      principalSameAsRegistered: false,
+      principalPlace: { houseNo: 'Plot 9', streetName: 'Market Rd', city: 'Tarkwa', district: 'Tarkwa-Nsuaem', region: 'Western', digitalAddress: 'ws0010002' },
+    });
+    const w = buildFormAValues(doc);
+    expect(w['principal.same']).toBe(false);
+    expect(w['principal.houseNo']).toBe('PLOT 9');
+    expect(w['principal.digitalAddress']).toBe('WS-001-0002');
+  });
+
+  it('ticks "Without TIN" when the proprietor has none', () => {
+    const doc = sampleSoleClient();
+    delete doc.people[0]!.tin;
+    const w = buildFormAValues(doc);
+    expect(w['proprietor.withoutTin']).toBe(true);
+    expect(w['proprietor.tin']).toBe('');
+  });
+
+  it('records part-rented landlord details only for owner-occupied premises', () => {
+    const doc = sampleSoleClient();
+    Object.assign(doc.registration, { ownership: 'Owner Occupied', partRented: true, landlordName: 'Ama Boateng' });
+    const w = buildFormAValues(doc);
+    expect(w['premises.ownerOccupied']).toBe(true);
+    expect(w['premises.partRented.yes']).toBe(true);
+    expect(w['landlord.name']).toBe('AMA BOATENG');
+  });
+
+  it('copes with a blank draft', () => {
+    const empty: ClientDoc = { id: 'e', label: 'e', kind: 'sole', status: 'draft', people: [], registration: { kind: 'sole' }, createdAt: 1, updatedAt: 1 };
+    const w = buildFormAValues(empty);
+    expect(w['business.name']).toBe('');
+    expect(w['proprietor.firstName']).toBe('');
+    expect(w['proprietor.withoutTin']).toBe(false);
+  });
+
+  it('only produces keys that exist in the key list', () => {
+    const known = new Set(FORM_A_KEYS.map((k) => k.key));
+    const unknown = Object.keys(v).filter((k) => !known.has(k));
+    expect(unknown).toEqual([]);
+  });
+
+  it('every non-empty value type matches the key type (text for boxes, boolean for ticks)', () => {
+    for (const def of FORM_A_KEYS) {
+      const val = v[def.key];
+      if (val === undefined) continue;
+      if (def.type === 'check') expect(typeof val, def.key).toBe('boolean');
+      else expect(typeof val, def.key).toBe('string');
+    }
+  });
+});
+

@@ -1,0 +1,85 @@
+{
+ "form": "form-26a",
+ "version": 1,
+ "fields": [
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 246.7,
+   "w": 440.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 401.6,
+   "w": 462.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.formerName",
+   "page": 0,
+   "x": 71.3,
+   "y": 453.2,
+   "w": 462.0,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.poBox",
+   "page": 0,
+   "x": 71.3,
+   "y": 504.8,
+   "w": 450.9,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.residence",
+   "page": 0,
+   "x": 71.3,
+   "y": 556.3,
+   "w": 454.5,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.contact",
+   "page": 0,
+   "x": 71.3,
+   "y": 607.8,
+   "w": 454.5,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "person.signature",
+   "page": 0,
+   "x": 134.1,
+   "y": 635.4,
+   "w": 160,
+   "h": 32
+  },
+  {
+   "type": "text",
+   "key": "date",
+   "page": 0,
+   "x": 105.1,
+   "y": 685.7,
+   "w": 202.8,
+   "h": 14.0,
+   "size": 10
+  }
+ ]
+}

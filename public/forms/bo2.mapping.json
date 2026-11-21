@@ -1,0 +1,693 @@
+{
+ "form": "bo2",
+ "version": 1,
+ "fields": [
+  {
+   "type": "check",
+   "key": "purpose.new",
+   "page": 0,
+   "x": 278.4,
+   "y": 87.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.annual",
+   "page": 0,
+   "x": 278.4,
+   "y": 99.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.update",
+   "page": 0,
+   "x": 278.4,
+   "y": 111.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.other",
+   "page": 0,
+   "x": 278.4,
+   "y": 123.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 173.5,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.tin",
+   "page": 0,
+   "x": 300.8,
+   "y": 173.5,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.rgd",
+   "page": 0,
+   "x": 29.8,
+   "y": 203.6,
+   "w": 263,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.country",
+   "page": 0,
+   "x": 300.8,
+   "y": 203.6,
+   "w": 268,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.firstName",
+   "page": 0,
+   "x": 29.8,
+   "y": 263,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.lastName",
+   "page": 0,
+   "x": 300.8,
+   "y": 263,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.previousName",
+   "page": 0,
+   "x": 29.8,
+   "y": 297,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.dob",
+   "page": 0,
+   "x": 300.8,
+   "y": 297,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.placeOfBirth",
+   "page": 0,
+   "x": 29.8,
+   "y": 326.2,
+   "w": 263,
+   "h": 11.5,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.nationality",
+   "page": 0,
+   "x": 300.8,
+   "y": 326.2,
+   "w": 268,
+   "h": 11.5,
+   "size": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "bo.residential",
+   "page": 0,
+   "x": 29.8,
+   "y": 363,
+   "w": 263,
+   "lineH": 11.6,
+   "lines": 4,
+   "size": 9.5
+  },
+  {
+   "type": "paragraph",
+   "key": "bo.service",
+   "page": 0,
+   "x": 300.8,
+   "y": 363,
+   "w": 268,
+   "lineH": 11.6,
+   "lines": 4,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "bo.digital",
+   "page": 0,
+   "x": 29.8,
+   "y": 435.6,
+   "w": 263,
+   "h": 10.4,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.tin",
+   "page": 0,
+   "x": 300.8,
+   "y": 429,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.phone",
+   "page": 0,
+   "x": 29.8,
+   "y": 460.5,
+   "w": 263,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.email",
+   "page": 0,
+   "x": 300.8,
+   "y": 460.5,
+   "w": 268,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.idType",
+   "page": 0,
+   "x": 29.8,
+   "y": 499,
+   "w": 263,
+   "h": 14,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.idNumber",
+   "page": 0,
+   "x": 300.8,
+   "y": 499,
+   "w": 268,
+   "h": 14,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.idCountry",
+   "page": 0,
+   "x": 29.8,
+   "y": 533,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.placeOfWork",
+   "page": 0,
+   "x": 300.8,
+   "y": 533,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "became.date",
+   "page": 0,
+   "cols": 10,
+   "colEdges": [
+    171.1,
+    192.2,
+    210.3,
+    228.4,
+    247.6,
+    266.8,
+    285.4,
+    308.3,
+    331.2,
+    354.2,
+    377.1
+   ],
+   "y": 553.5,
+   "cellH": 24.0,
+   "size": 10,
+   "clear": true
+  },
+  {
+   "type": "check",
+   "key": "pep.domestic",
+   "page": 0,
+   "x": 348.75,
+   "y": 596.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "pep.international",
+   "page": 0,
+   "x": 348.75,
+   "y": 616.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "pep.no",
+   "page": 0,
+   "x": 348.75,
+   "y": 637.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "conn.self",
+   "page": 0,
+   "x": 176.65,
+   "y": 664.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "conn.family",
+   "page": 0,
+   "x": 309.3,
+   "y": 664.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "conn.associate",
+   "page": 0,
+   "x": 458.7,
+   "y": 664.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.firstName",
+   "page": 0,
+   "x": 29.8,
+   "y": 707,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.lastName",
+   "page": 0,
+   "x": 300.8,
+   "y": 707,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.previousName",
+   "page": 0,
+   "x": 29.8,
+   "y": 743.5,
+   "w": 263,
+   "h": 12.5,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.dob",
+   "page": 0,
+   "x": 300.8,
+   "y": 740,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.head",
+   "page": 0,
+   "x": 176.65,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.party",
+   "page": 0,
+   "x": 271.1,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.govt",
+   "page": 0,
+   "x": 382.1,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.judicial",
+   "page": 0,
+   "x": 478.25,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.military",
+   "page": 1,
+   "x": 176.65,
+   "y": 34.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.soe",
+   "page": 1,
+   "x": 271.1,
+   "y": 34.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.partyOfficial",
+   "page": 1,
+   "x": 382.1,
+   "y": 34.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "holder.role",
+   "page": 1,
+   "x": 175,
+   "y": 62,
+   "w": 394,
+   "lineH": 14,
+   "lines": 3,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "share.no",
+   "page": 1,
+   "x": 250.1,
+   "y": 134.35,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "share.direct",
+   "page": 1,
+   "x": 358.95,
+   "y": 134.35,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "share.indirect",
+   "page": 1,
+   "x": 458.7,
+   "y": 134.35,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "share.pctDirect",
+   "page": 1,
+   "x": 338,
+   "y": 180.6,
+   "w": 74,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "share.pctIndirect",
+   "page": 1,
+   "x": 338,
+   "y": 207.6,
+   "w": 74,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.no",
+   "page": 1,
+   "x": 250.1,
+   "y": 227.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.direct",
+   "page": 1,
+   "x": 359.75,
+   "y": 227.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.indirect",
+   "page": 1,
+   "x": 459.7,
+   "y": 227.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "vote.pct",
+   "page": 1,
+   "x": 273,
+   "y": 259.5,
+   "w": 118,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.vetoYes",
+   "page": 1,
+   "x": 403.0,
+   "y": 264.8,
+   "w": 8,
+   "h": 8
+  },
+  {
+   "type": "check",
+   "key": "vote.vetoNo",
+   "page": 1,
+   "x": 475.8,
+   "y": 264.8,
+   "w": 8,
+   "h": 8
+  },
+  {
+   "type": "check",
+   "key": "appoint.no",
+   "page": 1,
+   "x": 250.4,
+   "y": 286.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "appoint.yes",
+   "page": 1,
+   "x": 399.0,
+   "y": 286.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "securities.no",
+   "page": 1,
+   "x": 250.4,
+   "y": 321.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "securities.yes",
+   "page": 1,
+   "x": 399.0,
+   "y": 321.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "securities.desc",
+   "page": 1,
+   "x": 249,
+   "y": 358.5,
+   "w": 320,
+   "lineH": 12,
+   "lines": 2,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "control.no",
+   "page": 1,
+   "x": 250.4,
+   "y": 397.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "control.yes",
+   "page": 1,
+   "x": 399.0,
+   "y": 397.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "control.desc",
+   "page": 1,
+   "x": 249,
+   "y": 434.5,
+   "w": 320,
+   "lineH": 12,
+   "lines": 2,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "attest.director.name",
+   "page": 1,
+   "x": 149.4,
+   "y": 533.2,
+   "w": 139,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "attest.director.signature",
+   "page": 1,
+   "x": 378,
+   "y": 511.2,
+   "w": 134,
+   "h": 30
+  },
+  {
+   "type": "text",
+   "key": "attest.director.position",
+   "page": 1,
+   "x": 149.8,
+   "y": 556.2,
+   "w": 139,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "attest.director.date",
+   "page": 1,
+   "cols": 8,
+   "x": 397.1,
+   "y": 557.1,
+   "cellW": 18.0,
+   "cellH": 12.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "attest.secretary.name",
+   "page": 1,
+   "x": 202.6,
+   "y": 636.8,
+   "w": 117,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "attest.secretary.signature",
+   "page": 1,
+   "x": 373,
+   "y": 614.8,
+   "w": 134,
+   "h": 30
+  },
+  {
+   "type": "text",
+   "key": "attest.secretary.position",
+   "page": 1,
+   "x": 149.8,
+   "y": 671.2,
+   "w": 139,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "attest.secretary.date",
+   "page": 1,
+   "cols": 8,
+   "x": 403.0,
+   "y": 672.6,
+   "cellW": 18.0,
+   "cellH": 12.0,
+   "size": 10
+  }
+ ]
+}

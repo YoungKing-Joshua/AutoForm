@@ -1,0 +1,2294 @@
+=== FILE: README.md ===
+# BizReg Filler
+
+Fills Ghana ORC registration forms (Form A: sole proprietorship, Form 3: company with shares) from one client record.
+Everything runs in the browser; data is stored locally in IndexedDB.
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # typecheck + production build (PWA)
+```
+
+## Rebuild from a bundled TXT
+
+```bash
+node scripts/split-txt.mjs phase1.txt .
+```
+
+## Blank forms
+
+Copy the ORC PDFs into `public/forms/` with these names (they are not part of the TXT bundles):
+
+```
+public/forms/form-a.pdf    Form A, sole proprietorship
+public/forms/form-3.pdf    Form 3, company with shares
+public/forms/form-26a.pdf  Form 26A, consent to act as director
+public/forms/form-26b.pdf  Form 26B, consent to act as secretary
+public/forms/form-26c.pdf  Form 26C, statutory declaration (director)
+public/forms/bo1.pdf       BO1, beneficial ownership, company declaration
+public/forms/bo2.pdf       BO2, beneficial ownership, natural person
+```
+
+## Layout
+
+```
+src/schema/              Zod schemas: the single source of truth for client data
+src/lib/                 names, formatting, merge helpers
+src/domain/              ClientDoc type and the readiness (validation) check
+src/db/                  Dexie database, client repository, backup/restore
+src/engine/              the form-filling engine
+  mapping.ts               where each value goes on a PDF (grid / check / text / paragraph)
+  fillPdf.ts               write values onto the blank PDF (A4 fit, merged or overlay)
+  printSettings.ts         paper, offsets, scale (saved per form)
+  gridDetect.ts            finds the printed boxes so clicks snap to them
+  pdfRender.ts             pdf.js helpers for the calibration screen
+  alignmentSheet.ts        one-page printer scale/offset check
+src/forms/               one folder per form: key list + values builder
+src/features/calibrate/  the "Calibrate forms" screen
+public/forms/            blank PDFs and their <form-id>.mapping.json
+```
+
+## How filling works
+
+1. `forms/<form>/values.ts` turns a client record into values: BLOCK-CAPITAL text and true/false ticks, keyed like `proprietor.firstName`.
+2. `public/forms/<form-id>.mapping.json` says where each key goes on the PDF (coordinates in points from the top-left).
+3. `engine/fillPdf.ts` draws the values onto the blank form, scaled to A4. One character per printed box.
+
+## Calibrating a form
+
+Open **Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
+
+## Notes
+
+- Data never leaves the device. Clearing site data deletes it: export a backup regularly.
+- Form limits for now: 2 directors, 2 subscribers (more needs the ORC supplementary sheets).
+
+## Daily use
+
+1. **Import** tab: download the client template (.xlsx), send it to clients, import the filled file. Check the name split, then import. Or add a client by hand on the **Clients** tab.
+2. Open a client: add people, fill the business details (and, for Form 3, the company, directors, secretary, subscribers, auditor and shares), upload each person's signature photo.
+3. **Fill & print**: Preview, check the warnings, Download PDF, print on A4. Use the alignment sheet once per printer to set the shift/scale; it is remembered.
+4. **Export a backup** regularly: it includes clients, signatures and print settings. Clearing browser data erases everything.
+
+## Forms that go with Form 3
+
+The **Fill & print** panel of a company has a form picker (Form 3, 26A, 26B, 26C, and later BO1, BO2, TIN). Forms for directors are printed once per director: 26A and 26C come out as one PDF with one page per director, in the order of Director 1, Director 2. 26B is for the secretary. Set the *Signing place* and *Signing date* in the company details to fill the date lines and "Declared at"; leave them empty to write them by hand. On 26C the printed year "2020" is always covered with the signing year (this year when no date is set).
+
+## Beneficial ownership (BO1 and BO2)
+
+BO1 is printed once and lists every beneficial owner (Natural Person column ticked). BO2 is printed once per owner, as one PDF. Only the form pages print (BO1 pages 1-2, BO2 pages 1-2 per owner); the instruction pages are skipped.
+
+Who is a beneficial owner: subscribers holding at least the company's **threshold** (set in the company details; default 20% of issued shares, confirm this against the Registrar's current rule), plus anyone you mark "Include", minus anyone marked "Do not include" (person card, *Beneficial owner details*). If nobody qualifies, BO1 ticks "no reportable beneficial owners".
+
+Defaults on BO2: service address = residential address; place of work = occupation; ID = Ghana Card, issued in Ghana; date BO became registerable = the signing date; not a PEP; direct shareholding and voting rights = the shareholding percentage; right to appoint directors = yes above 50%; no other securities or control. Change any of these on the person card. The attestation is signed by Director 1 and the secretary.
+
+## What Form 3 does not fill
+
+Corporate secretary (M), corporate subscribers (R), trustees (S, T), the other-place-of-business and register-of-members blocks (G, H), witness (U), beneficial owner (V) and office-use boxes are left blank on purpose. Directors/subscribers beyond two need the ORC supplementary sheets. Emails longer than the 17 printed boxes are cut off and flagged: write the rest by hand.
+
+## Signatures
+
+A signature photo is converted to dark ink on a transparent background and stored only in this browser. It is placed on the dotted lines (Form A: applicant; Form 3: directors, secretary, attestation blocks, subscribers). Untick "Include saved signatures" to sign everything by hand. Signature boxes can be moved in the Calibrate tool like any other field.
+
+=== FILE: src/domain/beneficial.ts ===
+import type { ClientDoc, PersonDraft } from './client';
+
+export const DEFAULT_BO_THRESHOLD = 20;
+
+export interface BeneficialOwner {
+  person: PersonDraft;
+  shares: number;
+  /** Direct shareholding as a percentage of the issued shares (0 for someone added by hand). */
+  directPct: number;
+}
+
+type Reg = { boThreshold?: number; subscribers?: ({ personId?: string; sharesToTake?: number } | undefined)[] };
+
+/** "60" or "33.33": no trailing zeros. */
+export function fmtPct(n: number): string {
+  return String(Number(n.toFixed(2)));
+}
+
+/**
+ * The natural persons BO1 lists and BO2 is printed for: subscribers holding at least the threshold of the issued
+ * shares, plus anyone marked "include", minus anyone marked "do not include".
+ */
+export function beneficialOwners(doc: ClientDoc): BeneficialOwner[] {
+  const reg = doc.registration as Reg;
+  const subs = (reg.subscribers ?? []).filter((s): s is NonNullable<typeof s> => !!s && !!s.personId);
+  const total = subs.reduce((n, s) => n + (s.sharesToTake ?? 0), 0);
+  const threshold = reg.boThreshold ?? DEFAULT_BO_THRESHOLD;
+  const out: BeneficialOwner[] = [];
+  const seen = new Set<string>();
+  for (const s of subs) {
+    const person = doc.people.find((x) => x.id === s.personId);
+    if (!person || seen.has(person.id)) continue;
+    const shares = s.sharesToTake ?? 0;
+    const pct = total > 0 ? (shares / total) * 100 : 0;
+    const flag = person.beneficialOwner?.include;
+    if (flag === 'no' || (flag !== 'yes' && pct < threshold)) continue;
+    seen.add(person.id);
+    out.push({ person, shares, directPct: pct });
+  }
+  for (const person of doc.people) {
+    if (person.beneficialOwner?.include === 'yes' && !seen.has(person.id)) {
+      seen.add(person.id);
+      out.push({ person, shares: 0, directPct: 0 });
+    }
+  }
+  return out;
+}
+
+=== FILE: src/schema/person.ts ===
+import { z } from 'zod';
+import {
+  GENDERS,
+  TITLES,
+  digitalAddress,
+  email,
+  ghanaCard,
+  isoDate,
+  optional,
+  optionalText,
+  phone,
+  text,
+  tin,
+} from './common';
+import { addressSchema } from './address';
+
+export const PEP_STATUSES = ['no', 'domestic', 'international'] as const;
+export const PEP_CONNECTIONS = ['In person', 'Immediate family of', 'Close associate of'] as const;
+/** The seven "Reason for PEP status" tick-boxes on BO2. */
+export const PEP_REASONS = [
+  'Head of State / Government',
+  'Senior Political Party Official',
+  'Government Official',
+  'Judicial Official',
+  'Military Official',
+  'Executive of State-Owned Company',
+  'Important Political Party Official',
+] as const;
+
+/** Extra facts the BO2 form asks about a beneficial owner. Everything has a sensible default, so all of it is optional. */
+export const beneficialOwnerSchema = z.object({
+  /** Force this person in or out of the beneficial-owner list; otherwise shareholders at or above the threshold are in. */
+  include: z.enum(['yes', 'no']).optional(),
+  /** Defaults to the residential address. */
+  serviceAddress: optionalText,
+  /** Defaults to the occupation. */
+  placeOfWork: optionalText,
+  /** Defaults to GHANA CARD. */
+  idType: optionalText,
+  /** Defaults to GHANA. */
+  idCountry: optionalText,
+  /** Defaults to the signing date. */
+  becameOwner: optional(isoDate),
+  pep: z.enum(PEP_STATUSES).optional(),
+  pepConnection: z.enum(PEP_CONNECTIONS).optional(),
+  pepReason: z.enum(PEP_REASONS).optional(),
+  holder: z
+    .object({ firstName: optionalText, lastName: optionalText, previousName: optionalText, dob: optional(isoDate), role: optionalText })
+    .optional(),
+  /** Defaults to Yes when the person holds more than half the shares. */
+  rightToAppoint: z.boolean().optional(),
+  veto: z.boolean().optional(),
+  otherSecurities: optionalText,
+  otherControl: optionalText,
+});
+
+/**
+ * One natural person. Entered once, then referenced by role (proprietor, director,
+ * secretary, subscriber) from the registration, so nobody is typed twice.
+ */
+export const personSchema = z.object({
+  id: z.string().min(1),
+  title: z.enum(TITLES, { error: 'Choose a title' }),
+  firstName: text,
+  middleName: optionalText,
+  lastName: text,
+  formerName: optionalText,
+  gender: z.enum(GENDERS, { error: 'Choose a gender' }),
+  /** ISO date YYYY-MM-DD */
+  dob: isoDate,
+  placeOfBirth: text,
+  nationality: text,
+  occupation: text,
+  ghanaCard,
+  /** Empty means "Without TIN": a GRA TIN form must be filled. */
+  tin: optional(tin),
+  mobile1: phone,
+  mobile2: optional(phone),
+  email,
+  /** Needed for the GRA TIN form, not for Form A or Form 3. */
+  mothersFullName: optionalText,
+  residential: addressSchema,
+  /** "Box Number" from the client template; used when building the postal address. */
+  boxNumber: optionalText,
+  /** "Digital Address (Business)" from the client template; copied to the registered office on import. */
+  businessDigitalAddress: optional(digitalAddress),
+  /** Directors only (Form 3): "Occupational Address", the current workplace. */
+  occupationalAddress: addressSchema.optional(),
+  /** Directors only: "Particulars of other Directorships" (write NONE if there are none). */
+  otherDirectorships: optionalText,
+  /** Directors only: statutory declarations i-iii. Unset counts as "No". */
+  declarations: z
+    .object({ insolvent: z.boolean().optional(), fraud: z.boolean().optional(), promotion: z.boolean().optional() })
+    .optional(),
+  /** BO2 details (only used when this person is a beneficial owner). */
+  beneficialOwner: beneficialOwnerSchema.optional(),
+});
+
+export type Person = z.output<typeof personSchema>;
+export type PersonInput = z.input<typeof personSchema>;
+
+export function personLabel(p: { firstName?: string; middleName?: string; lastName?: string } | undefined): string {
+  if (!p) return '';
+  return [p.firstName, p.middleName, p.lastName].filter(Boolean).join(' ');
+}
+
+=== FILE: src/schema/registration.ts ===
+import { z } from 'zod';
+import { addressSchema } from './address';
+import { count, ghanaCard, isoDate, money, optional, optionalText, phone, text, tin } from './common';
+import { businessCommonShape } from './business';
+
+/** Limits for now; more than this needs the ORC's supplementary sheets (not generated yet). */
+export const MAX_DIRECTORS = 2;
+export const MAX_SUBSCRIBERS = 2;
+
+export const ENDINGS = ['LTD', 'LIMITED COMPANY'] as const;
+export const ATTESTATIONS = ['directors', 'stamp'] as const;
+/** The seven tick-boxes under "Professional qualification" in section L of Form 3. */
+export const SECRETARY_QUALIFICATIONS = [
+  'Tertiary level qualification',
+  'Company Secretary Trainee',
+  'Barrister or Solicitor in the Republic',
+  'Institute of Chartered Accountants',
+  'Under the supervision of a qualified Company Secretary',
+  'Institute of Chartered Secretaries and Administrators',
+  'Academic qualification / professional body member',
+] as const;
+
+export const OWNERSHIP = ['Owner Occupied', 'Rented', 'Free Use'] as const;
+
+/** Form A: Registration of Business Name, Sole Proprietorship. */
+export const soleProprietorshipSchema = z.object({
+  kind: z.literal('sole'),
+  businessName: text,
+  /** "Date of Commencement" */
+  commencementDate: isoDate,
+  proprietorId: z.string({ error: 'Choose the proprietor' }).min(1, 'Choose the proprietor'),
+  ownership: z.enum(OWNERSHIP, { error: 'Choose ownership of premises' }),
+  /** Only asked when ownership is "Owner Occupied". */
+  partRented: z.boolean().optional(),
+  landlordName: optionalText,
+  ...businessCommonShape,
+});
+
+/** Form 3: Application to register a company with shares. */
+export const companySchema = z.object({
+  kind: z.literal('company'),
+  companyType: z.literal('shares'),
+  companyName: text,
+  /** The "Ending With" tick-box. */
+  ending: z.enum(ENDINGS, { error: 'Choose LTD or LIMITED COMPANY' }),
+  /** "Nature of Business of the Company" (objects). Optional for ordinary companies. */
+  objects: optionalText,
+  /** Who authenticates: two directors + secretary signatures (no stamp), or a company stamp with director + secretary. */
+  attestation: z.enum(ATTESTATIONS).optional(),
+  secretaryQualifications: z
+    .array(z.enum(SECRETARY_QUALIFICATIONS), { error: 'Tick the secretary qualification(s)' })
+    .min(1, 'Tick the secretary qualification(s)'),
+  constitution: z.enum(['standard', 'registered'], { error: 'Choose a constitution' }),
+  /** "Presented By": name and TIN of whoever submits to the Registrar (you, usually). */
+  presentedBy: z.object({ name: text, tin: optional(tin) }, { error: 'Required' }),
+  /** Where and when the director forms are signed (26A/26B date, 26C "declared at" and date). Leave empty to fill by hand. */
+  /** Percentage of shares from which a subscriber counts as a beneficial owner (BO1/BO2). Default 20: confirm against the Registrar's current rule. */
+  boThreshold: z.number({ error: 'Enter a number' }).min(0).max(100).optional(),
+  signing: z.object({ place: optionalText, date: optional(isoDate) }).optional(),
+  directorIds: z
+    .array(z.string().min(1))
+    .min(2, 'A company needs at least two directors')
+    .max(MAX_DIRECTORS, `At most ${MAX_DIRECTORS} directors supported for now`),
+  secretaryId: z.string({ error: 'Choose the company secretary' }).min(1, 'Choose the company secretary'),
+  subscribers: z
+    .array(
+      z.object({
+        personId: z.string().min(1),
+        sharesToTake: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+        considerationCash: money,
+      }),
+    )
+    .min(1, 'At least one subscriber')
+    .max(MAX_SUBSCRIBERS, `At most ${MAX_SUBSCRIBERS} subscribers supported for now`),
+  auditor: z.object(
+    {
+      firmName: text,
+      tin: optional(tin),
+      ghanaCard: optional(ghanaCard),
+      poBox: optionalText,
+      pmbDtd: optionalText,
+      officePhone: optional(phone),
+      mobile: phone,
+      address: addressSchema,
+    },
+    { error: 'Required' },
+  ),
+  shares: z.object(
+    {
+      authorisedEquity: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+      authorisedPreference: count.optional(),
+      /** GHS */
+      statedCapital: money,
+    },
+    { error: 'Required' },
+  ),
+  ...businessCommonShape,
+});
+
+export const registrationSchema = z.discriminatedUnion('kind', [soleProprietorshipSchema, companySchema]);
+
+export type SoleProprietorship = z.output<typeof soleProprietorshipSchema>;
+export type Company = z.output<typeof companySchema>;
+export type Registration = z.output<typeof registrationSchema>;
+export type RegistrationInput = z.input<typeof registrationSchema>;
+export type RegistrationKind = Registration['kind'];
+
+=== FILE: src/forms/bo/bo1.ts ===
+import type { ClientDoc } from '../../domain/client';
+import { beneficialOwners } from '../../domain/beneficial';
+import { fullName } from '../helpers';
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormCopy, type FormDef } from '../types';
+import { BO1_KEYS } from '../bo1/keys';
+import { boAttestation, boCompany } from './shared';
+
+export const BO1_MAX_ROWS = 15;
+
+/** BO1: one sheet for the company, listing every beneficial owner (all natural persons here). */
+export function buildBo1Copies(doc: ClientDoc): FormCopy[] {
+  const owners = beneficialOwners(doc);
+  const a = boAttestation(doc);
+  const values: FormCopy['values'] = {
+    ...boCompany(doc),
+    'type.shares': true,
+    none: owners.length === 0,
+    ...a.values,
+  };
+  owners.slice(0, BO1_MAX_ROWS).forEach((o, i) => {
+    values[`owner${i + 1}.name`] = fullName(o.person);
+    values[`owner${i + 1}.natural`] = true;
+  });
+  return [{ label: 'Company', values, signers: a.signers }];
+}
+
+export const bo1: FormDef = {
+  id: 'bo1',
+  title: 'BO1: Beneficial ownership, company declaration',
+  kind: 'company',
+  pdfUrl: formUrl('bo1.pdf'),
+  mappingUrl: formUrl('bo1.mapping.json'),
+  keys: BO1_KEYS,
+  /** Page 1 (attestation) and page 2 (secretary); the rest is instructions. */
+  pages: [0, 1],
+  copies: buildBo1Copies,
+  buildValues: (doc) => buildBo1Copies(doc)[0]!.values,
+  signers: (doc) => buildBo1Copies(doc)[0]!.signers,
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/bo/bo2.ts ===
+import type { ClientDoc } from '../../domain/client';
+import { beneficialOwners, fmtPct } from '../../domain/beneficial';
+import { normalizeGhanaCard, normalizeTin } from '../../schema/common';
+import { companyReg, contactLine, slashDate } from '../consent';
+import { B, fullName } from '../helpers';
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormCopy, type FormDef } from '../types';
+import { BO2_KEYS } from '../bo2/keys';
+import { boAttestation, boCompany, longAddress } from './shared';
+
+/** "1990-05-14" -> "14-05-1990" (BO2 asks for DD-MM-YYYY). */
+const dashDate = (iso: string | undefined) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.split('-').reverse().join('-') : '');
+
+const REASON_KEYS = {
+  'Head of State / Government': 'reason.head',
+  'Senior Political Party Official': 'reason.party',
+  'Government Official': 'reason.govt',
+  'Judicial Official': 'reason.judicial',
+  'Military Official': 'reason.military',
+  'Executive of State-Owned Company': 'reason.soe',
+  'Important Political Party Official': 'reason.partyOfficial',
+} as const;
+
+/** BO2: one sheet per natural-person beneficial owner. */
+export function buildBo2Copies(doc: ClientDoc): FormCopy[] {
+  const reg = companyReg(doc);
+  const a = boAttestation(doc);
+  return beneficialOwners(doc).map((o, i) => {
+    const p = o.person;
+    const bo = p.beneficialOwner;
+    const v: FormCopy['values'] = { ...boCompany(doc), ...a.values };
+    v['bo.firstName'] = B([p.firstName, p.middleName].filter(Boolean).join(' '));
+    v['bo.lastName'] = B(p.lastName);
+    v['bo.previousName'] = B(p.formerName);
+    v['bo.dob'] = dashDate(p.dob);
+    v['bo.placeOfBirth'] = B(p.placeOfBirth);
+    v['bo.nationality'] = B(p.nationality);
+    v['bo.residential'] = longAddress(p);
+    v['bo.service'] = B(bo?.serviceAddress) || longAddress(p);
+    v['bo.digital'] = B(p.residential?.digitalAddress);
+    v['bo.tin'] = p.tin ? normalizeTin(p.tin) : '';
+    v['bo.phone'] = contactLine(p);
+    v['bo.email'] = B(p.email);
+    v['bo.idType'] = B(bo?.idType) || 'GHANA CARD';
+    v['bo.idNumber'] = p.ghanaCard ? normalizeGhanaCard(p.ghanaCard) : '';
+    v['bo.idCountry'] = B(bo?.idCountry) || 'GHANA';
+    v['bo.placeOfWork'] = B(bo?.placeOfWork) || B(p.occupation);
+    const became = bo?.becameOwner ?? reg.signing?.date;
+    v['became.date'] = slashDate(became);
+
+    // Part C: politically exposed person
+    const pep = bo?.pep ?? 'no';
+    v['pep.no'] = pep === 'no';
+    v['pep.domestic'] = pep === 'domestic';
+    v['pep.international'] = pep === 'international';
+    if (pep !== 'no') {
+      v['conn.self'] = bo?.pepConnection === 'In person';
+      v['conn.family'] = bo?.pepConnection === 'Immediate family of';
+      v['conn.associate'] = bo?.pepConnection === 'Close associate of';
+      if (bo?.pepConnection && bo.pepConnection !== 'In person') {
+        v['holder.firstName'] = B(bo.holder?.firstName);
+        v['holder.lastName'] = B(bo.holder?.lastName);
+        v['holder.previousName'] = B(bo.holder?.previousName);
+        v['holder.dob'] = dashDate(bo.holder?.dob);
+      }
+      if (bo?.pepReason) v[REASON_KEYS[bo.pepReason]] = true;
+      v['holder.role'] = B(bo?.holder?.role);
+    }
+
+    // Part D: nature of interest
+    const holds = o.directPct > 0;
+    v['share.no'] = !holds;
+    v['share.direct'] = holds;
+    if (holds) {
+      v['share.pctDirect'] = fmtPct(o.directPct);
+      v['share.pctIndirect'] = '0';
+    }
+    v['vote.no'] = !holds;
+    v['vote.direct'] = holds;
+    if (holds) {
+      v['vote.pct'] = fmtPct(o.directPct);
+      v['vote.vetoYes'] = bo?.veto === true;
+      v['vote.vetoNo'] = bo?.veto !== true;
+    }
+    const appoint = bo?.rightToAppoint ?? o.directPct > 50;
+    v['appoint.yes'] = appoint;
+    v['appoint.no'] = !appoint;
+    const sec = B(bo?.otherSecurities);
+    v['securities.yes'] = !!sec;
+    v['securities.no'] = !sec;
+    v['securities.desc'] = sec;
+    const ctl = B(bo?.otherControl);
+    v['control.yes'] = !!ctl;
+    v['control.no'] = !ctl;
+    v['control.desc'] = ctl;
+    return { label: `Owner ${i + 1}: ${fullName(p)} (${fmtPct(o.directPct)}%)`, values: v, signers: a.signers };
+  });
+}
+
+export const bo2: FormDef = {
+  id: 'bo2',
+  title: 'BO2: Beneficial owner, natural person (one per owner)',
+  kind: 'company',
+  pdfUrl: formUrl('bo2.pdf'),
+  mappingUrl: formUrl('bo2.mapping.json'),
+  keys: BO2_KEYS,
+  /** The form is pages 1 and 2; page 3 is only the office-use date box, then instructions. */
+  pages: [0, 1],
+  copies: buildBo2Copies,
+  buildValues: (doc) => buildBo2Copies(doc)[0]?.values ?? {},
+  signers: (doc) => buildBo2Copies(doc)[0]?.signers ?? {},
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/bo/shared.ts ===
+import type { ClientDoc, PersonDraft } from '../../domain/client';
+import { companyFullName, companyReg, personById } from '../consent';
+import { B, dateBoxes, fullName } from '../helpers';
+import type { FormValues } from '../../engine/fillPdf';
+
+/** The attestation block (a director and the secretary), identical on BO1 and BO2. */
+export function boAttestation(doc: ClientDoc): { values: FormValues; signers: Record<string, string | undefined> } {
+  const reg = companyReg(doc);
+  const dirId = reg.directorIds?.[0];
+  const date = dateBoxes(reg.signing?.date);
+  return {
+    values: {
+      'attest.director.name': fullName(personById(doc, dirId)),
+      'attest.director.position': 'DIRECTOR',
+      'attest.director.date': date,
+      'attest.secretary.name': fullName(personById(doc, reg.secretaryId)),
+      'attest.secretary.position': 'COMPANY SECRETARY',
+      'attest.secretary.date': date,
+    },
+    signers: { 'attest.director.signature': dirId, 'attest.secretary.signature': reg.secretaryId },
+  };
+}
+
+/** Company block of Part A / section 2: the company is new, so it has no TIN or RGD number yet. */
+export function boCompany(doc: ClientDoc): FormValues {
+  return {
+    'purpose.new': true,
+    'company.name': companyFullName(companyReg(doc)),
+    'company.country': 'GHANA',
+  };
+}
+
+/** Residential address in one block: house, landmark, street, town, district, region, country, GPS code. */
+export function longAddress(p: PersonDraft | undefined): string {
+  const a = p?.residential;
+  if (!a) return '';
+  const parts = [a.houseNo, a.landmark, a.streetName, a.city, a.district, a.region ? `${a.region} REGION` : '', 'GHANA'];
+  const main = parts.filter(Boolean).join(', ');
+  return B(a.digitalAddress ? `${main}. DIGITAL ADDRESS: ${a.digitalAddress}` : main);
+}
+
+=== FILE: src/forms/bo1/keys.ts ===
+import type { KeyDef } from '../types';
+
+// Generated by /tmp/tools/mk_bo.py; adjust the mapping JSON or calibrate in the app.
+export const BO1_KEYS: KeyDef[] = [
+  { key: 'purpose.new', label: 'Purpose: registration of a new company', type: 'check', section: '1 Purpose', page: 0 },
+  { key: 'purpose.annual', label: 'Purpose: annual returns', type: 'check', section: '1 Purpose', page: 0 },
+  { key: 'purpose.update', label: 'Purpose: company update', type: 'check', section: '1 Purpose', page: 0 },
+  { key: 'purpose.other', label: 'Purpose: other', type: 'check', section: '1 Purpose', page: 0 },
+  { key: 'company.name', label: 'Full legal name of company', type: 'text', section: '2 Company', page: 0 },
+  { key: 'company.tin', label: 'TIN of company', type: 'text', section: '2 Company', page: 0 },
+  { key: 'company.rgd', label: 'RGD number', type: 'text', section: '2 Company', page: 0 },
+  { key: 'company.country', label: 'Country of incorporation', type: 'text', section: '2 Company', page: 0 },
+  { key: 'type.shares', label: 'Type: limited by shares', type: 'check', section: '3 Type', page: 0 },
+  { key: 'type.guarantee', label: 'Type: limited by guarantee', type: 'check', section: '3 Type', page: 0 },
+  { key: 'type.unlimited', label: 'Type: unlimited', type: 'check', section: '3 Type', page: 0 },
+  { key: 'type.external', label: 'Type: external', type: 'check', section: '3 Type', page: 0 },
+  { key: 'owner1.name', label: 'Owner 1: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner1.natural', label: 'Owner 1: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner2.name', label: 'Owner 2: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner2.natural', label: 'Owner 2: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner3.name', label: 'Owner 3: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner3.natural', label: 'Owner 3: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner4.name', label: 'Owner 4: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner4.natural', label: 'Owner 4: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner5.name', label: 'Owner 5: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner5.natural', label: 'Owner 5: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner6.name', label: 'Owner 6: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner6.natural', label: 'Owner 6: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner7.name', label: 'Owner 7: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner7.natural', label: 'Owner 7: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner8.name', label: 'Owner 8: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner8.natural', label: 'Owner 8: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner9.name', label: 'Owner 9: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner9.natural', label: 'Owner 9: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner10.name', label: 'Owner 10: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner10.natural', label: 'Owner 10: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner11.name', label: 'Owner 11: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner11.natural', label: 'Owner 11: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner12.name', label: 'Owner 12: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner12.natural', label: 'Owner 12: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner13.name', label: 'Owner 13: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner13.natural', label: 'Owner 13: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner14.name', label: 'Owner 14: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner14.natural', label: 'Owner 14: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner15.name', label: 'Owner 15: name', type: 'text', section: '4 Beneficial owners', page: 0 },
+  { key: 'owner15.natural', label: 'Owner 15: natural person tick', type: 'check', section: '4 Beneficial owners', page: 0 },
+  { key: 'none', label: 'No reportable beneficial owners', type: 'check', section: '5 None', page: 0 },
+  { key: 'attest.director.name', label: 'Attestation: director name', type: 'text', section: 'Attestation', page: 0 },
+  { key: 'attest.director.signature', label: 'Attestation: director signature', type: 'signature', section: 'Attestation', page: 0 },
+  { key: 'attest.director.position', label: 'Attestation: director position', type: 'text', section: 'Attestation', page: 0 },
+  { key: 'attest.director.date', label: 'Attestation: director date', type: 'grid', section: 'Attestation', page: 0, cols: 8 },
+  { key: 'attest.secretary.name', label: 'Attestation: secretary name', type: 'text', section: 'Attestation', page: 1 },
+  { key: 'attest.secretary.signature', label: 'Attestation: secretary signature', type: 'signature', section: 'Attestation', page: 1 },
+  { key: 'attest.secretary.position', label: 'Attestation: secretary position', type: 'text', section: 'Attestation', page: 1 },
+  { key: 'attest.secretary.date', label: 'Attestation: secretary date', type: 'grid', section: 'Attestation', page: 1, cols: 8 },
+];
+
+=== FILE: src/forms/bo2/keys.ts ===
+import type { KeyDef } from '../types';
+
+// Generated by /tmp/tools/mk_bo.py; adjust the mapping JSON or calibrate in the app.
+export const BO2_KEYS: KeyDef[] = [
+  { key: 'purpose.new', label: 'Purpose: registration of a new company', type: 'check', section: 'A Purpose', page: 0 },
+  { key: 'purpose.annual', label: 'Purpose: annual returns', type: 'check', section: 'A Purpose', page: 0 },
+  { key: 'purpose.update', label: 'Purpose: company update', type: 'check', section: 'A Purpose', page: 0 },
+  { key: 'purpose.other', label: 'Purpose: other', type: 'check', section: 'A Purpose', page: 0 },
+  { key: 'company.name', label: 'Full legal name of company', type: 'text', section: 'A Company', page: 0 },
+  { key: 'company.tin', label: 'TIN of company', type: 'text', section: 'A Company', page: 0 },
+  { key: 'company.rgd', label: 'RGD number', type: 'text', section: 'A Company', page: 0 },
+  { key: 'company.country', label: 'Country of incorporation', type: 'text', section: 'A Company', page: 0 },
+  { key: 'bo.firstName', label: 'First or given name', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.lastName', label: 'Family or surname', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.previousName', label: 'Previous name', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.dob', label: 'Date of birth (DD-MM-YYYY)', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.placeOfBirth', label: 'Place of birth', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.nationality', label: 'Nationality', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.residential', label: 'Residential address', type: 'paragraph', section: 'B Owner', page: 0, lines: 4 },
+  { key: 'bo.service', label: 'Service address', type: 'paragraph', section: 'B Owner', page: 0, lines: 4 },
+  { key: 'bo.digital', label: 'Digital address', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.tin', label: 'TIN', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.phone', label: 'Telephone / mobile', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.email', label: 'Email', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.idType', label: 'Primary ID type', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.idNumber', label: 'Primary ID number', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.idCountry', label: 'ID issuing country', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'bo.placeOfWork', label: 'Place of work and position', type: 'text', section: 'B Owner', page: 0 },
+  { key: 'became.date', label: 'Date BO became registerable (DD/MM/YYYY)', type: 'grid', section: 'B Owner', page: 0, cols: 10 },
+  { key: 'pep.domestic', label: 'PEP: domestic', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'pep.international', label: 'PEP: international', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'pep.no', label: 'PEP: no', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'conn.self', label: 'Connection: in person', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'conn.family', label: 'Connection: immediate family of', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'conn.associate', label: 'Connection: close associate of', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'holder.firstName', label: 'Office holder first name', type: 'text', section: 'C PEP', page: 0 },
+  { key: 'holder.lastName', label: 'Office holder surname', type: 'text', section: 'C PEP', page: 0 },
+  { key: 'holder.previousName', label: 'Office holder previous name', type: 'text', section: 'C PEP', page: 0 },
+  { key: 'holder.dob', label: 'Office holder date of birth', type: 'text', section: 'C PEP', page: 0 },
+  { key: 'reason.head', label: 'Reason: head of state / government', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'reason.party', label: 'Reason: senior political party official', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'reason.govt', label: 'Reason: government official', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'reason.judicial', label: 'Reason: judicial official', type: 'check', section: 'C PEP', page: 0 },
+  { key: 'reason.military', label: 'Reason: military official', type: 'check', section: 'C PEP', page: 1 },
+  { key: 'reason.soe', label: 'Reason: executive of state-owned company', type: 'check', section: 'C PEP', page: 1 },
+  { key: 'reason.partyOfficial', label: 'Reason: important political party official', type: 'check', section: 'C PEP', page: 1 },
+  { key: 'holder.role', label: 'Role title of office holder', type: 'paragraph', section: 'C PEP', page: 1, lines: 3 },
+  { key: 'share.no', label: 'Shareholder: no', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'share.direct', label: 'Shareholder: yes, direct', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'share.indirect', label: 'Shareholder: yes, indirect', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'share.pctDirect', label: 'Effective interest: direct %', type: 'text', section: 'D Interest', page: 1 },
+  { key: 'share.pctIndirect', label: 'Effective interest: indirect %', type: 'text', section: 'D Interest', page: 1 },
+  { key: 'vote.no', label: 'Voting rights: no', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'vote.direct', label: 'Voting rights: yes, direct', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'vote.indirect', label: 'Voting rights: yes, indirect', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'vote.pct', label: '% of voting rights held', type: 'text', section: 'D Interest', page: 1 },
+  { key: 'vote.vetoYes', label: 'Right of veto: yes', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'vote.vetoNo', label: 'Right of veto: no', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'appoint.no', label: 'Right to appoint/remove directors: no', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'appoint.yes', label: 'Right to appoint/remove directors: yes', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'securities.no', label: 'Other securities: no', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'securities.yes', label: 'Other securities: yes', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'securities.desc', label: 'Other securities: description', type: 'paragraph', section: 'D Interest', page: 1, lines: 2 },
+  { key: 'control.no', label: 'Other control: no', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'control.yes', label: 'Other control: yes', type: 'check', section: 'D Interest', page: 1 },
+  { key: 'control.desc', label: 'Other control: description', type: 'paragraph', section: 'D Interest', page: 1, lines: 2 },
+  { key: 'attest.director.name', label: 'Attestation: director name', type: 'text', section: 'Attestation', page: 1 },
+  { key: 'attest.director.signature', label: 'Attestation: director signature', type: 'signature', section: 'Attestation', page: 1 },
+  { key: 'attest.director.position', label: 'Attestation: director position', type: 'text', section: 'Attestation', page: 1 },
+  { key: 'attest.director.date', label: 'Attestation: director date', type: 'grid', section: 'Attestation', page: 1, cols: 8 },
+  { key: 'attest.secretary.name', label: 'Attestation: secretary name', type: 'text', section: 'Attestation', page: 1 },
+  { key: 'attest.secretary.signature', label: 'Attestation: secretary signature', type: 'signature', section: 'Attestation', page: 1 },
+  { key: 'attest.secretary.position', label: 'Attestation: secretary position', type: 'text', section: 'Attestation', page: 1 },
+  { key: 'attest.secretary.date', label: 'Attestation: secretary date', type: 'grid', section: 'Attestation', page: 1, cols: 8 },
+];
+
+=== FILE: src/forms/registry.ts ===
+import { bo1 } from './bo/bo1';
+import { bo2 } from './bo/bo2';
+import { form26a } from './form26a';
+import { form26b } from './form26b';
+import { form26c } from './form26c';
+import { form3 } from './form3';
+import { formA } from './formA';
+import { formAppliesTo, type FormDef } from './types';
+import type { RegistrationKind } from '../schema/registration';
+
+/** Every form the app can fill. Adding a form = a PDF + mapping in public/forms, a key list and a values builder. */
+export const FORMS: FormDef[] = [formA, form3, form26a, form26b, form26c, bo1, bo2];
+
+export const getForm = (id: string): FormDef | undefined => FORMS.find((f) => f.id === id);
+
+/** The forms that go with a registration, in filing order (the main form first). */
+export const formsFor = (kind: RegistrationKind): FormDef[] => FORMS.filter((f) => formAppliesTo(f, kind));
+
+=== FILE: public/forms/bo1.mapping.json ===
+{
+ "form": "bo1",
+ "version": 1,
+ "fields": [
+  {
+   "type": "check",
+   "key": "purpose.new",
+   "page": 0,
+   "x": 278.65,
+   "y": 122.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.annual",
+   "page": 0,
+   "x": 278.65,
+   "y": 134.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.update",
+   "page": 0,
+   "x": 278.65,
+   "y": 146.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.other",
+   "page": 0,
+   "x": 278.65,
+   "y": 158.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 206.5,
+   "w": 260,
+   "h": 17,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.tin",
+   "page": 0,
+   "x": 298,
+   "y": 206.5,
+   "w": 270,
+   "h": 17,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.rgd",
+   "page": 0,
+   "x": 29.8,
+   "y": 236.5,
+   "w": 260,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.country",
+   "page": 0,
+   "x": 298,
+   "y": 236.5,
+   "w": 270,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "type.shares",
+   "page": 0,
+   "x": 278.65,
+   "y": 251.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "type.guarantee",
+   "page": 0,
+   "x": 278.65,
+   "y": 263.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "type.unlimited",
+   "page": 0,
+   "x": 278.65,
+   "y": 275.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "type.external",
+   "page": 0,
+   "x": 278.65,
+   "y": 287.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner1.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 379.7,
+   "w": 260,
+   "h": 13.0,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner1.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 381.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner2.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 393.7,
+   "w": 260,
+   "h": 13.0,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner2.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 395.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner3.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 407.7,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner3.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 409.15,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner4.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 421.6,
+   "w": 260,
+   "h": 13.1,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner4.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 423.15,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner5.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 435.7,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner5.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 437.15,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner6.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 449.6,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner6.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 451.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner7.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 463.5,
+   "w": 260,
+   "h": 13.1,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner7.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 465.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner8.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 477.6,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner8.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 479.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner9.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 491.5,
+   "w": 260,
+   "h": 13.0,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner9.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 493.0,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner10.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 505.5,
+   "w": 260,
+   "h": 13.0,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner10.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 507.0,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner11.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 519.5,
+   "w": 260,
+   "h": 13.0,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner11.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 521.0,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner12.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 533.5,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner12.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 534.95,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner13.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 547.4,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner13.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 548.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner14.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 561.3,
+   "w": 260,
+   "h": 13.1,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner14.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 562.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "owner15.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 575.4,
+   "w": 260,
+   "h": 12.9,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "owner15.natural",
+   "page": 0,
+   "x": 335.55,
+   "y": 576.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "none",
+   "page": 0,
+   "x": 31.7,
+   "y": 633.0,
+   "w": 8,
+   "h": 8
+  },
+  {
+   "type": "text",
+   "key": "attest.director.name",
+   "page": 0,
+   "x": 141.4,
+   "y": 744,
+   "w": 125,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "attest.director.signature",
+   "page": 0,
+   "x": 350,
+   "y": 722.4,
+   "w": 118,
+   "h": 30
+  },
+  {
+   "type": "text",
+   "key": "attest.director.position",
+   "page": 0,
+   "x": 141.9,
+   "y": 765,
+   "w": 125,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "attest.director.date",
+   "page": 0,
+   "cols": 8,
+   "x": 397.39,
+   "y": 766.18,
+   "cellW": 18.0,
+   "cellH": 10.8,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "attest.secretary.name",
+   "page": 1,
+   "x": 194.3,
+   "y": 19.5,
+   "w": 106,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "attest.secretary.signature",
+   "page": 1,
+   "x": 351,
+   "y": -2.3,
+   "w": 118,
+   "h": 30
+  },
+  {
+   "type": "text",
+   "key": "attest.secretary.position",
+   "page": 1,
+   "x": 141.9,
+   "y": 50.5,
+   "w": 125,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "attest.secretary.date",
+   "page": 1,
+   "cols": 8,
+   "x": 403.0,
+   "y": 50.9,
+   "cellW": 18.0,
+   "cellH": 10.9,
+   "size": 10
+  }
+ ]
+}
+
+=== FILE: public/forms/bo2.mapping.json ===
+{
+ "form": "bo2",
+ "version": 1,
+ "fields": [
+  {
+   "type": "check",
+   "key": "purpose.new",
+   "page": 0,
+   "x": 278.4,
+   "y": 87.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.annual",
+   "page": 0,
+   "x": 278.4,
+   "y": 99.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.update",
+   "page": 0,
+   "x": 278.4,
+   "y": 111.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "purpose.other",
+   "page": 0,
+   "x": 278.4,
+   "y": 123.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 29.8,
+   "y": 173.5,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.tin",
+   "page": 0,
+   "x": 300.8,
+   "y": 173.5,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.rgd",
+   "page": 0,
+   "x": 29.8,
+   "y": 203.6,
+   "w": 263,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "company.country",
+   "page": 0,
+   "x": 300.8,
+   "y": 203.6,
+   "w": 268,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.firstName",
+   "page": 0,
+   "x": 29.8,
+   "y": 263,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.lastName",
+   "page": 0,
+   "x": 300.8,
+   "y": 263,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.previousName",
+   "page": 0,
+   "x": 29.8,
+   "y": 297,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.dob",
+   "page": 0,
+   "x": 300.8,
+   "y": 297,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.placeOfBirth",
+   "page": 0,
+   "x": 29.8,
+   "y": 326.2,
+   "w": 263,
+   "h": 11.5,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.nationality",
+   "page": 0,
+   "x": 300.8,
+   "y": 326.2,
+   "w": 268,
+   "h": 11.5,
+   "size": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "bo.residential",
+   "page": 0,
+   "x": 29.8,
+   "y": 363,
+   "w": 263,
+   "lineH": 11.6,
+   "lines": 4,
+   "size": 9.5
+  },
+  {
+   "type": "paragraph",
+   "key": "bo.service",
+   "page": 0,
+   "x": 300.8,
+   "y": 363,
+   "w": 268,
+   "lineH": 11.6,
+   "lines": 4,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "bo.digital",
+   "page": 0,
+   "x": 29.8,
+   "y": 435.6,
+   "w": 263,
+   "h": 10.4,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.tin",
+   "page": 0,
+   "x": 300.8,
+   "y": 429,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.phone",
+   "page": 0,
+   "x": 29.8,
+   "y": 460.5,
+   "w": 263,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.email",
+   "page": 0,
+   "x": 300.8,
+   "y": 460.5,
+   "w": 268,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.idType",
+   "page": 0,
+   "x": 29.8,
+   "y": 499,
+   "w": 263,
+   "h": 14,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.idNumber",
+   "page": 0,
+   "x": 300.8,
+   "y": 499,
+   "w": 268,
+   "h": 14,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.idCountry",
+   "page": 0,
+   "x": 29.8,
+   "y": 533,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "bo.placeOfWork",
+   "page": 0,
+   "x": 300.8,
+   "y": 533,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "became.date",
+   "page": 0,
+   "cols": 10,
+   "colEdges": [
+    171.1,
+    192.2,
+    210.3,
+    228.4,
+    247.6,
+    266.8,
+    285.4,
+    308.3,
+    331.2,
+    354.2,
+    377.1
+   ],
+   "y": 553.5,
+   "cellH": 24.0,
+   "size": 10,
+   "clear": true
+  },
+  {
+   "type": "check",
+   "key": "pep.domestic",
+   "page": 0,
+   "x": 348.75,
+   "y": 596.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "pep.international",
+   "page": 0,
+   "x": 348.75,
+   "y": 616.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "pep.no",
+   "page": 0,
+   "x": 348.75,
+   "y": 637.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "conn.self",
+   "page": 0,
+   "x": 176.65,
+   "y": 664.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "conn.family",
+   "page": 0,
+   "x": 309.3,
+   "y": 664.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "conn.associate",
+   "page": 0,
+   "x": 458.7,
+   "y": 664.2,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.firstName",
+   "page": 0,
+   "x": 29.8,
+   "y": 707,
+   "w": 263,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.lastName",
+   "page": 0,
+   "x": 300.8,
+   "y": 707,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.previousName",
+   "page": 0,
+   "x": 29.8,
+   "y": 743.5,
+   "w": 263,
+   "h": 12.5,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "holder.dob",
+   "page": 0,
+   "x": 300.8,
+   "y": 740,
+   "w": 268,
+   "h": 15,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.head",
+   "page": 0,
+   "x": 176.65,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.party",
+   "page": 0,
+   "x": 271.1,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.govt",
+   "page": 0,
+   "x": 382.1,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.judicial",
+   "page": 0,
+   "x": 478.25,
+   "y": 779.1,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.military",
+   "page": 1,
+   "x": 176.65,
+   "y": 34.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.soe",
+   "page": 1,
+   "x": 271.1,
+   "y": 34.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "reason.partyOfficial",
+   "page": 1,
+   "x": 382.1,
+   "y": 34.05,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "holder.role",
+   "page": 1,
+   "x": 175,
+   "y": 62,
+   "w": 394,
+   "lineH": 14,
+   "lines": 3,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "share.no",
+   "page": 1,
+   "x": 250.1,
+   "y": 134.35,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "share.direct",
+   "page": 1,
+   "x": 358.95,
+   "y": 134.35,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "share.indirect",
+   "page": 1,
+   "x": 458.7,
+   "y": 134.35,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "share.pctDirect",
+   "page": 1,
+   "x": 338,
+   "y": 180.6,
+   "w": 74,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "share.pctIndirect",
+   "page": 1,
+   "x": 338,
+   "y": 207.6,
+   "w": 74,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.no",
+   "page": 1,
+   "x": 250.1,
+   "y": 227.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.direct",
+   "page": 1,
+   "x": 359.75,
+   "y": 227.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.indirect",
+   "page": 1,
+   "x": 459.7,
+   "y": 227.85,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "text",
+   "key": "vote.pct",
+   "page": 1,
+   "x": 273,
+   "y": 259.5,
+   "w": 118,
+   "h": 13,
+   "size": 10
+  },
+  {
+   "type": "check",
+   "key": "vote.vetoYes",
+   "page": 1,
+   "x": 403.0,
+   "y": 264.8,
+   "w": 8,
+   "h": 8
+  },
+  {
+   "type": "check",
+   "key": "vote.vetoNo",
+   "page": 1,
+   "x": 475.8,
+   "y": 264.8,
+   "w": 8,
+   "h": 8
+  },
+  {
+   "type": "check",
+   "key": "appoint.no",
+   "page": 1,
+   "x": 250.4,
+   "y": 286.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "appoint.yes",
+   "page": 1,
+   "x": 399.0,
+   "y": 286.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "securities.no",
+   "page": 1,
+   "x": 250.4,
+   "y": 321.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "securities.yes",
+   "page": 1,
+   "x": 399.0,
+   "y": 321.65,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "securities.desc",
+   "page": 1,
+   "x": 249,
+   "y": 358.5,
+   "w": 320,
+   "lineH": 12,
+   "lines": 2,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "control.no",
+   "page": 1,
+   "x": 250.4,
+   "y": 397.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "check",
+   "key": "control.yes",
+   "page": 1,
+   "x": 399.0,
+   "y": 397.6,
+   "w": 10,
+   "h": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "control.desc",
+   "page": 1,
+   "x": 249,
+   "y": 434.5,
+   "w": 320,
+   "lineH": 12,
+   "lines": 2,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "attest.director.name",
+   "page": 1,
+   "x": 149.4,
+   "y": 533.2,
+   "w": 139,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "attest.director.signature",
+   "page": 1,
+   "x": 378,
+   "y": 511.2,
+   "w": 134,
+   "h": 30
+  },
+  {
+   "type": "text",
+   "key": "attest.director.position",
+   "page": 1,
+   "x": 149.8,
+   "y": 556.2,
+   "w": 139,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "attest.director.date",
+   "page": 1,
+   "cols": 8,
+   "x": 397.1,
+   "y": 557.1,
+   "cellW": 18.0,
+   "cellH": 12.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "attest.secretary.name",
+   "page": 1,
+   "x": 202.6,
+   "y": 636.8,
+   "w": 117,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "attest.secretary.signature",
+   "page": 1,
+   "x": 373,
+   "y": 614.8,
+   "w": 134,
+   "h": 30
+  },
+  {
+   "type": "text",
+   "key": "attest.secretary.position",
+   "page": 1,
+   "x": 149.8,
+   "y": 671.2,
+   "w": 139,
+   "h": 12,
+   "size": 10
+  },
+  {
+   "type": "grid",
+   "key": "attest.secretary.date",
+   "page": 1,
+   "cols": 8,
+   "x": 403.0,
+   "y": 672.6,
+   "cellW": 18.0,
+   "cellH": 12.0,
+   "size": 10
+  }
+ ]
+}
+
+=== FILE: src/features/client/CompanyEditor.tsx ===
+import type { ClientDoc } from '../../domain/client';
+import { updateRegistration } from '../../db/clients';
+import { GHANA_REGIONS as REGIONS } from '../../schema/common';
+import { ATTESTATIONS, ENDINGS, MAX_SUBSCRIBERS, SECRETARY_QUALIFICATIONS } from '../../schema/registration';
+import { personLabel } from '../../schema/person';
+import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
+
+interface Sub { personId?: string; sharesToTake?: number; considerationCash?: number }
+
+/** Form 3 company-only details: name, directors, secretary, subscribers, auditor, shares. */
+export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+  const reg = doc.registration as Record<string, unknown> & { directorIds?: string[]; subscribers?: Sub[]; secretaryQualifications?: string[] };
+  const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
+  const err = (path: string) => issue(`registration.${path}`);
+  const t = (label: string, path: string, o: { numeric?: boolean; wide?: boolean; type?: 'number' | 'tel' | 'email' | 'date' } = {}) => (
+    <TextField label={label} value={getPath(reg, path)} type={o.type} wide={o.wide} error={err(path)} onSave={(v) => set(path, o.numeric ? num(v) : clean(v))} />
+  );
+  const personName = (id: string | undefined) => personLabel(doc.people.find((p) => p.id === id)) || '(unnamed)';
+  const PersonSelect = (p: { label: string; value?: string; onPick: (id: string | undefined) => void; error?: ReturnType<IssueFor> }) => (
+    <label className="fld">
+      <span>{p.label}</span>
+      <select value={p.value ?? ''} onChange={(e) => p.onPick(clean(e.target.value))}>
+        <option value="">Choose…</option>
+        {doc.people.map((x) => (<option key={x.id} value={x.id}>{personName(x.id)}</option>))}
+      </select>
+      {p.error && <em className="err">{p.error.message}</em>}
+    </label>
+  );
+
+  const dirs = reg.directorIds ?? [];
+  const setDir = (i: number, id: string | undefined) => {
+    const next = [0, 1].map((n) => (n === i ? id : dirs[n])).filter((x): x is string => !!x);
+    set('directorIds', next);
+  };
+  const subs: Sub[] = reg.subscribers ?? [];
+  const setSub = (i: number, patch: Sub) => {
+    const next = Array.from({ length: MAX_SUBSCRIBERS }, (_, n) => (n === i ? { ...subs[n], ...patch } : subs[n])).filter((s): s is Sub => !!s && !!s.personId);
+    set('subscribers', next);
+  };
+  const quals = reg.secretaryQualifications ?? [];
+
+  return (
+    <section className="card">
+      <h3>Company details (Form 3)</h3>
+      <div className="grid2">
+        {t('Company name*', 'companyName', { wide: true })}
+        <SelectField label="Ending with*" value={reg.ending} options={ENDINGS} onSave={(v) => set('ending', clean(v))} error={err('ending')} />
+        <SelectField label="Constitution*" value={reg.constitution} options={['standard', 'registered']} onSave={(v) => set('constitution', clean(v))} error={err('constitution')} />
+        {t('Presented by: name*', 'presentedBy.name')}
+        {t('Presented by: TIN', 'presentedBy.tin')}
+        <TextArea label="Nature of business / objects (optional)" value={reg.objects} onSave={(v) => set('objects', clean(v))} />
+        <SelectField label="Authentication" value={reg.attestation ?? 'directors'} options={ATTESTATIONS} blank="Two directors + secretary" onSave={(v) => set('attestation', clean(v))} />
+        {t('Beneficial owner threshold, % of shares (default 20)', 'boThreshold', { numeric: true })}
+        {t('Signing place (26C "declared at")', 'signing.place')}
+        {t('Signing date (26A, 26B, 26C; blank = fill by hand)', 'signing.date', { type: 'date' })}
+      </div>
+
+      <h4>Directors* (two)</h4>
+      <div className="grid2">
+        {[0, 1].map((i) => (
+          <PersonSelect key={i} label={`Director ${i + 1}`} value={dirs[i]} onPick={(id) => setDir(i, id)} error={i === 0 ? err('directorIds') : undefined} />
+        ))}
+      </div>
+
+      <h4>Company secretary*</h4>
+      <div className="grid2">
+        <PersonSelect label="Secretary (individual)" value={reg.secretaryId as string | undefined} onPick={(id) => set('secretaryId', id)} error={err('secretaryId')} />
+      </div>
+      <div className="chips">
+        {SECRETARY_QUALIFICATIONS.map((q) => (
+          <CheckField key={q} label={q} checked={quals.includes(q)} onSave={(on) => set('secretaryQualifications', on ? [...quals, q] : quals.filter((x) => x !== q))} />
+        ))}
+      </div>
+      {err('secretaryQualifications') && <em className="err">{err('secretaryQualifications')!.message}</em>}
+
+      <h4>Subscribers* (up to {MAX_SUBSCRIBERS})</h4>
+      {Array.from({ length: MAX_SUBSCRIBERS }, (_, i) => (
+        <div className="grid3" key={i}>
+          <PersonSelect label={`Subscriber ${i + 1}`} value={subs[i]?.personId} onPick={(id) => setSub(i, { personId: id })} error={i === 0 ? err('subscribers') : undefined} />
+          <TextField label="Shares to take" type="number" value={subs[i]?.sharesToTake} onSave={(v) => subs[i]?.personId && setSub(i, { sharesToTake: num(v) })} />
+          <TextField label="Cash paid (GHS)" type="number" value={subs[i]?.considerationCash} onSave={(v) => subs[i]?.personId && setSub(i, { considerationCash: num(v) })} />
+        </div>
+      ))}
+
+      <h4>Shares and stated capital</h4>
+      <div className="grid2">
+        {t('Authorised equity shares*', 'shares.authorisedEquity', { numeric: true, type: 'number' })}
+        {t('Authorised preference shares', 'shares.authorisedPreference', { numeric: true, type: 'number' })}
+        {t('Stated capital (GHS)*', 'shares.statedCapital', { numeric: true, type: 'number' })}
+      </div>
+      <p className="meta">Issued shares and cash paid are totalled from the subscribers.</p>
+
+      <h4>Auditor*</h4>
+      <div className="grid2">
+        {t('Firm name*', 'auditor.firmName', { wide: true })}
+        {t('TIN', 'auditor.tin')}
+        {t('Ghana Card (individual auditor)', 'auditor.ghanaCard')}
+        {t('Mobile*', 'auditor.mobile', { type: 'tel' })}
+        {t('Office phone', 'auditor.officePhone', { type: 'tel' })}
+        {t('P.O. Box', 'auditor.poBox')}
+        {t('PMB / DTD', 'auditor.pmbDtd')}
+        {t('House / building / flat*', 'auditor.address.houseNo')}
+        {t('Street*', 'auditor.address.streetName')}
+        {t('City*', 'auditor.address.city')}
+        {t('District*', 'auditor.address.district')}
+        <SelectField label="Region*" value={getPath(reg, 'auditor.address.region')} options={REGIONS} onSave={(v) => set('auditor.address.region', clean(v))} error={err('auditor.address.region')} />
+        {t('Digital address*', 'auditor.address.digitalAddress')}
+      </div>
+    </section>
+  );
+}
+
+=== FILE: src/features/client/PersonEditor.tsx ===
+import type { PersonDraft } from '../../domain/client';
+import { updatePerson } from '../../db/clients';
+import { GENDERS, GHANA_REGIONS, TITLES } from '../../schema/common';
+import { PEP_CONNECTIONS, PEP_REASONS, PEP_STATUSES, personLabel } from '../../schema/person';
+import { SignatureControl } from './SignatureControl';
+import { CheckField, SelectField, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+
+export function PersonEditor(p: {
+  clientId: string;
+  person: PersonDraft;
+  index: number;
+  roles: string[];
+  issue: (path: string) => ReturnType<IssueFor>;
+  onRemove: () => void;
+}) {
+  const { person, clientId } = p;
+  const base = `people[${p.index}]`;
+  const save = (path: string) => (v: string) => void updatePerson(clientId, person.id, nest(path, clean(v)) as never);
+  const t = (label: string, path: string, extra: { type?: 'date' | 'email' | 'tel'; wide?: boolean; placeholder?: string } = {}) => (
+    <TextField label={label} value={getPath(person, path)} onSave={save(path)} error={p.issue(`${base}.${path}`)} {...extra} />
+  );
+  const noTin = !person.tin;
+  return (
+    <details className="card person" open={!person.firstName}>
+      <summary>
+        <strong>{personLabel(person) || 'New person'}</strong>
+        {p.roles.map((r) => (
+          <span className="pill" key={r}>{r}</span>
+        ))}
+      </summary>
+      <div className="grid2">
+        <SelectField label="Title*" value={person.title} options={TITLES} onSave={save('title')} error={p.issue(`${base}.title`)} />
+        <SelectField label="Gender*" value={person.gender} options={GENDERS} onSave={save('gender')} error={p.issue(`${base}.gender`)} />
+        {t('First name*', 'firstName')}
+        {t('Middle name', 'middleName')}
+        {t('Last name*', 'lastName')}
+        {t('Former name', 'formerName')}
+        {t('Date of birth*', 'dob', { type: 'date' })}
+        {t('Place of birth*', 'placeOfBirth')}
+        {t('Nationality*', 'nationality')}
+        {t('Occupation*', 'occupation')}
+        {t('Ghana Card No.*', 'ghanaCard', { placeholder: 'GHA-000000000-0' })}
+        {t('TIN (blank = none)', 'tin')}
+        {t('Mobile 1*', 'mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'mobile2', { type: 'tel' })}
+        {t('Email*', 'email', { type: 'email' })}
+        {t("Mother's full name (GRA TIN form)", 'mothersFullName')}
+      </div>
+      {noTin && <p className="meta warn">No TIN: the form says "Fill the GRA TIN form attached".</p>}
+      <h4>Residential address</h4>
+      <div className="grid2">
+        {t('House / building / flat*', 'residential.houseNo')}
+        {t('Landmark', 'residential.landmark')}
+        {t('Street*', 'residential.streetName')}
+        {t('City*', 'residential.city')}
+        {t('District*', 'residential.district')}
+        <SelectField label="Region*" value={getPath(person, 'residential.region')} options={GHANA_REGIONS} onSave={save('residential.region')} error={p.issue(`${base}.residential.region`)} />
+        {t('Digital address*', 'residential.digitalAddress', { placeholder: 'GA-123-4567' })}
+      </div>
+      {p.roles.some((r) => r.startsWith('Director')) && (
+        <>
+          <h4>Director details (Form 3)</h4>
+          <div className="grid2">
+            {t('Other directorships* (NONE if none)', 'otherDirectorships', { wide: true })}
+          </div>
+          <div className="chips">
+            {(['insolvent', 'fraud', 'promotion'] as const).map((k) => (
+              <CheckField
+                key={k}
+                label={{ insolvent: 'Declaration i: director of an insolvent company (YES)', fraud: 'Declaration ii: convicted of fraud/dishonesty (YES)', promotion: 'Declaration iii: convicted re company promotion/management (YES)' }[k]}
+                checked={person.declarations?.[k] === true}
+                onSave={(on) => void updatePerson(clientId, person.id, { declarations: { [k]: on } } as never)}
+              />
+            ))}
+          </div>
+          <h4>Occupational address (workplace)</h4>
+          <div className="grid2">
+            {t('House / building / flat*', 'occupationalAddress.houseNo')}
+            {t('Street*', 'occupationalAddress.streetName')}
+            {t('City*', 'occupationalAddress.city')}
+            {t('District*', 'occupationalAddress.district')}
+            <SelectField label="Region*" value={getPath(person, 'occupationalAddress.region')} options={GHANA_REGIONS} onSave={save('occupationalAddress.region')} error={p.issue(`${base}.occupationalAddress.region`)} />
+            {t('Digital address*', 'occupationalAddress.digitalAddress', { placeholder: 'GA-123-4567' })}
+          </div>
+        </>
+      )}
+      {(p.roles.some((r) => r.startsWith('Subscriber')) || person.beneficialOwner?.include === 'yes') && (
+        <details className="sub">
+          <summary><strong>Beneficial owner details (BO1 / BO2)</strong></summary>
+          <p className="meta">Shareholders at or above the company's threshold are listed on BO1 and get a BO2 sheet. Everything here has a default; fill in only what differs.</p>
+          <div className="grid2">
+            <SelectField label="Include on BO1/BO2" value={person.beneficialOwner?.include} options={['yes', 'no']} blank="Automatic (by shareholding)" onSave={save('beneficialOwner.include')} />
+            {t('Service address (default: residential)', 'beneficialOwner.serviceAddress', { wide: true })}
+            {t('Place of work and position (default: occupation)', 'beneficialOwner.placeOfWork')}
+            {t('Primary ID type (default: Ghana Card)', 'beneficialOwner.idType')}
+            {t('ID issuing country (default: Ghana)', 'beneficialOwner.idCountry')}
+            {t('Date became beneficial owner (default: signing date)', 'beneficialOwner.becameOwner', { type: 'date' })}
+            <SelectField label="Politically exposed person" value={person.beneficialOwner?.pep} options={PEP_STATUSES} blank="No" onSave={save('beneficialOwner.pep')} />
+          </div>
+          {person.beneficialOwner?.pep && person.beneficialOwner.pep !== 'no' && (
+            <div className="grid2">
+              <SelectField label="Connection to office holder" value={person.beneficialOwner.pepConnection} options={PEP_CONNECTIONS} onSave={save('beneficialOwner.pepConnection')} />
+              <SelectField label="Reason for PEP status" value={person.beneficialOwner.pepReason} options={PEP_REASONS} onSave={save('beneficialOwner.pepReason')} />
+              {t('Office holder: first name', 'beneficialOwner.holder.firstName')}
+              {t('Office holder: surname', 'beneficialOwner.holder.lastName')}
+              {t('Office holder: previous name', 'beneficialOwner.holder.previousName')}
+              {t('Office holder: date of birth', 'beneficialOwner.holder.dob', { type: 'date' })}
+              {t('Office holder: role title and office', 'beneficialOwner.holder.role', { wide: true })}
+            </div>
+          )}
+          <div className="grid2">
+            {t('Other securities issued by the company (description; blank = No)', 'beneficialOwner.otherSecurities', { wide: true })}
+            {t('Other control or ownership not shown above (description; blank = No)', 'beneficialOwner.otherControl', { wide: true })}
+          </div>
+          <div className="chips">
+            <CheckField label="Right of veto over company decisions" checked={person.beneficialOwner?.veto === true} onSave={(on) => void updatePerson(clientId, person.id, { beneficialOwner: { veto: on } } as never)} />
+            <CheckField label="Right to appoint or remove a majority of directors (default: yes above 50% of shares)" checked={person.beneficialOwner?.rightToAppoint === true} onSave={(on) => void updatePerson(clientId, person.id, { beneficialOwner: { rightToAppoint: on } } as never)} />
+          </div>
+        </details>
+      )}
+      <SignatureControl personId={person.id} />
+      <div className="row end">
+        <button className="danger" onClick={p.onRemove}>Remove person</button>
+      </div>
+    </details>
+  );
+}
+
+=== FILE: src/forms/bo/bo.test.ts ===
+import { readFileSync } from 'node:fs';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { beneficialOwners, fmtPct } from '../../domain/beneficial';
+import { validateMapping, type Mapping } from '../../engine/mapping';
+import { DEFAULT_PRINT } from '../../engine/printSettings';
+import { renderForm } from '../render';
+import { sampleCompanyClient } from '../sample';
+import type { FormDef } from '../types';
+import { formCopies } from '../types';
+import { bo1 } from './bo1';
+import { bo2 } from './bo2';
+
+const load = (f: FormDef) => {
+  const pdf = new Uint8Array(readFileSync(`public/forms/${f.pdfUrl.split('/').pop()}`));
+  const r = validateMapping(JSON.parse(readFileSync(`public/forms/${f.mappingUrl.split('/').pop()}`, 'utf8')));
+  if (!r.mapping) throw new Error(r.issues.join('; '));
+  return { pdf, mapping: r.mapping as Mapping };
+};
+
+describe.each([bo1, bo2])('$id mapping', (f) => {
+  const { mapping } = load(f);
+  it('maps exactly the catalogue keys', () => {
+    const keys = mapping.fields.map((m) => m.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.sort()).toEqual(f.keys.map((k) => k.key).sort());
+  });
+  it('only produces mapped keys', () => {
+    const keys = new Set(mapping.fields.map((m) => m.key));
+    for (const c of formCopies(f, sampleCompanyClient())) expect(Object.keys(c.values).filter((k) => !keys.has(k))).toEqual([]);
+  });
+});
+
+describe('beneficialOwners', () => {
+  const doc = () => sampleCompanyClient(); // p1 600 shares, p2 400
+  it('lists subscribers at or above the threshold (default 20%)', () => {
+    expect(beneficialOwners(doc()).map((o) => [o.person.id, o.directPct])).toEqual([['p1', 60], ['p2', 40]]);
+  });
+  it('respects a higher threshold', () => {
+    const d = doc();
+    (d.registration as { boThreshold?: number }).boThreshold = 50;
+    expect(beneficialOwners(d).map((o) => o.person.id)).toEqual(['p1']);
+  });
+  it('lets a person be forced in or out', () => {
+    const d = doc();
+    d.people.find((p) => p.id === 'p1')!.beneficialOwner = { include: 'no' };
+    d.people.find((p) => p.id === 'p3')!.beneficialOwner = { include: 'yes' };
+    expect(beneficialOwners(d).map((o) => o.person.id)).toEqual(['p2', 'p3']);
+  });
+  it('formats percentages without trailing zeros', () => {
+    expect([fmtPct(60), fmtPct(33.333333), fmtPct(12.5)]).toEqual(['60', '33.33', '12.5']);
+  });
+});
+
+describe('BO1 values', () => {
+  const doc = sampleCompanyClient();
+  const c = formCopies(bo1, doc);
+  it('is one sheet listing the owners', () => {
+    expect(c).toHaveLength(1);
+    const v = c[0]!.values;
+    expect(v['company.name']).toBe('FRESH FOODS GHANA LTD');
+    expect(v['type.shares']).toBe(true);
+    expect(v['owner1.name']).toBe('KOFI ASANTE MENSAH');
+    expect(v['owner2.natural']).toBe(true);
+    expect(v['owner3.name']).toBeUndefined();
+    expect(v.none).toBe(false);
+    expect(v['attest.director.date']).toBe('01122026');
+    expect(c[0]!.signers).toEqual({ 'attest.director.signature': 'p1', 'attest.secretary.signature': 'p3' });
+  });
+  it('ticks "no reportable owners" when nobody qualifies', () => {
+    const d = sampleCompanyClient();
+    (d.registration as { boThreshold?: number }).boThreshold = 90;
+    expect(formCopies(bo1, d)[0]!.values.none).toBe(true);
+  });
+});
+
+describe('BO2 values', () => {
+  const doc = sampleCompanyClient();
+  const c = formCopies(bo2, doc);
+  it('prints one sheet per owner', () => {
+    expect(c).toHaveLength(2);
+    expect(c[0]!.label).toContain('KOFI ASANTE MENSAH');
+  });
+  it('fills the owner particulars', () => {
+    const v = c[0]!.values;
+    expect(v['bo.firstName']).toBe('KOFI ASANTE');
+    expect(v['bo.lastName']).toBe('MENSAH');
+    expect(v['bo.dob']).toBe('14-05-1990');
+    expect(v['bo.idType']).toBe('GHANA CARD');
+    expect(v['bo.idNumber']).toBe('GHA-123456789-0');
+    expect(v['bo.idCountry']).toBe('GHANA');
+    expect(v['bo.placeOfWork']).toBe('TRADER');
+    expect(v['bo.residential']).toContain('WESTERN REGION, GHANA');
+    expect(v['bo.service']).toBe(v['bo.residential']);
+    expect(v['became.date']).toBe('01/12/2026');
+  });
+  it('defaults: not a PEP, direct holder, voting rights, majority can appoint directors', () => {
+    const v = c[0]!.values;
+    expect(v['pep.no']).toBe(true);
+    expect(v['pep.domestic']).toBe(false);
+    expect(v['share.direct']).toBe(true);
+    expect(v['share.pctDirect']).toBe('60');
+    expect(v['vote.pct']).toBe('60');
+    expect(v['vote.vetoNo']).toBe(true);
+    expect(v['appoint.yes']).toBe(true);
+    expect(c[1]!.values['appoint.no']).toBe(true);
+    expect(v['securities.no']).toBe(true);
+    expect(v['control.no']).toBe(true);
+  });
+  it('fills the PEP block when flagged', () => {
+    const d = sampleCompanyClient();
+    d.people.find((p) => p.id === 'p2')!.beneficialOwner = {
+      pep: 'domestic',
+      pepConnection: 'Immediate family of',
+      pepReason: 'Judicial Official',
+      holder: { firstName: 'Kwame', lastName: 'Boateng', dob: '1960-01-02', role: 'High Court Judge' },
+      otherControl: 'Controls the board by agreement',
+    };
+    const v = formCopies(bo2, d)[1]!.values;
+    expect(v['pep.domestic']).toBe(true);
+    expect(v['pep.no']).toBe(false);
+    expect(v['conn.family']).toBe(true);
+    expect(v['reason.judicial']).toBe(true);
+    expect(v['holder.firstName']).toBe('KWAME');
+    expect(v['holder.dob']).toBe('02-01-1960');
+    expect(v['holder.role']).toBe('HIGH COURT JUDGE');
+    expect(v['control.yes']).toBe(true);
+    expect(v['control.desc']).toBe('CONTROLS THE BOARD BY AGREEMENT');
+  });
+});
+
+describe('rendering', () => {
+  it('prints only the form pages: BO1 2 pages, BO2 2 pages per owner', async () => {
+    const doc = sampleCompanyClient();
+    for (const [f, pages] of [[bo1, 2], [bo2, 4]] as const) {
+      const { pdf, mapping } = load(f);
+      const r = await renderForm(f, doc, pdf, mapping, { settings: DEFAULT_PRINT });
+      expect((await PDFDocument.load(r.bytes)).getPageCount()).toBe(pages);
+      expect(r.warnings).toEqual([]);
+    }
+  });
+});
+

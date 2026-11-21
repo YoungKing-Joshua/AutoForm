@@ -1,0 +1,1791 @@
+=== FILE: README.md ===
+# BizReg Filler
+
+Fills Ghana ORC registration forms (Form A: sole proprietorship, Form 3: company with shares) from one client record.
+Everything runs in the browser; data is stored locally in IndexedDB.
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # typecheck + production build (PWA)
+```
+
+## Rebuild from a bundled TXT
+
+```bash
+node scripts/split-txt.mjs phase1.txt .
+```
+
+## Blank forms
+
+Copy the ORC PDFs into `public/forms/` with these names (they are not part of the TXT bundles):
+
+```
+public/forms/form-a.pdf    Form A, sole proprietorship
+public/forms/form-3.pdf    Form 3, company with shares
+public/forms/form-26a.pdf  Form 26A, consent to act as director
+public/forms/form-26b.pdf  Form 26B, consent to act as secretary
+public/forms/form-26c.pdf  Form 26C, statutory declaration (director)
+```
+
+## Layout
+
+```
+src/schema/              Zod schemas: the single source of truth for client data
+src/lib/                 names, formatting, merge helpers
+src/domain/              ClientDoc type and the readiness (validation) check
+src/db/                  Dexie database, client repository, backup/restore
+src/engine/              the form-filling engine
+  mapping.ts               where each value goes on a PDF (grid / check / text / paragraph)
+  fillPdf.ts               write values onto the blank PDF (A4 fit, merged or overlay)
+  printSettings.ts         paper, offsets, scale (saved per form)
+  gridDetect.ts            finds the printed boxes so clicks snap to them
+  pdfRender.ts             pdf.js helpers for the calibration screen
+  alignmentSheet.ts        one-page printer scale/offset check
+src/forms/               one folder per form: key list + values builder
+src/features/calibrate/  the "Calibrate forms" screen
+public/forms/            blank PDFs and their <form-id>.mapping.json
+```
+
+## How filling works
+
+1. `forms/<form>/values.ts` turns a client record into values: BLOCK-CAPITAL text and true/false ticks, keyed like `proprietor.firstName`.
+2. `public/forms/<form-id>.mapping.json` says where each key goes on the PDF (coordinates in points from the top-left).
+3. `engine/fillPdf.ts` draws the values onto the blank form, scaled to A4. One character per printed box.
+
+## Calibrating a form
+
+Open **Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
+
+## Notes
+
+- Data never leaves the device. Clearing site data deletes it: export a backup regularly.
+- Form limits for now: 2 directors, 2 subscribers (more needs the ORC supplementary sheets).
+
+## Daily use
+
+1. **Import** tab: download the client template (.xlsx), send it to clients, import the filled file. Check the name split, then import. Or add a client by hand on the **Clients** tab.
+2. Open a client: add people, fill the business details (and, for Form 3, the company, directors, secretary, subscribers, auditor and shares), upload each person's signature photo.
+3. **Fill & print**: Preview, check the warnings, Download PDF, print on A4. Use the alignment sheet once per printer to set the shift/scale; it is remembered.
+4. **Export a backup** regularly: it includes clients, signatures and print settings. Clearing browser data erases everything.
+
+## Forms that go with Form 3
+
+The **Fill & print** panel of a company has a form picker (Form 3, 26A, 26B, 26C, and later BO1, BO2, TIN). Forms for directors are printed once per director: 26A and 26C come out as one PDF with one page per director, in the order of Director 1, Director 2. 26B is for the secretary. Set the *Signing place* and *Signing date* in the company details to fill the date lines and "Declared at"; leave them empty to write them by hand. On 26C the printed year "2020" is always covered with the signing year (this year when no date is set).
+
+## What Form 3 does not fill
+
+Corporate secretary (M), corporate subscribers (R), trustees (S, T), the other-place-of-business and register-of-members blocks (G, H), witness (U), beneficial owner (V) and office-use boxes are left blank on purpose. Directors/subscribers beyond two need the ORC supplementary sheets. Emails longer than the 17 printed boxes are cut off and flagged: write the rest by hand.
+
+## Signatures
+
+A signature photo is converted to dark ink on a transparent background and stored only in this browser. It is placed on the dotted lines (Form A: applicant; Form 3: directors, secretary, attestation blocks, subscribers). Untick "Include saved signatures" to sign everything by hand. Signature boxes can be moved in the Calibrate tool like any other field.
+
+=== FILE: src/engine/fillPdf.ts ===
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
+import { fieldBounds, resolveGrid, type Field, type Mapping, type SignatureField } from './mapping';
+import { DEFAULT_PRINT, computeTransform, type PrintSettings, type Transform } from './printSettings';
+import { sanitizeForPdf, wrapGrid, wrapWords } from './text';
+
+export type FormValue = string | boolean | undefined;
+/** What to write, keyed by field key (e.g. "proprietor.firstName"). Text is drawn as given: make it BLOCK CAPITALS first. */
+export type FormValues = Record<string, FormValue>;
+
+export interface FillWarning {
+  key: string;
+  message: string;
+}
+
+export interface FillOptions {
+  settings?: PrintSettings;
+  /** Draw every mapped field's outline and key, to check a mapping against the form. */
+  debug?: boolean;
+  /** Zero-based page numbers to output (default: all). */
+  pages?: number[];
+  /** Signature PNGs by signature field key. Fields without an image are left blank for a pen. */
+  images?: Record<string, Uint8Array>;
+}
+
+export interface FillResult {
+  bytes: Uint8Array;
+  warnings: FillWarning[];
+}
+
+const CAP_HEIGHT = 0.716; // Helvetica cap height, as a fraction of the font size
+const INK = rgb(0.04, 0.04, 0.1);
+
+/**
+ * Write values onto a blank form PDF.
+ * merged mode: output = the blank page (scaled to the paper) plus the text. overlay mode: text only.
+ */
+export async function fillForm(
+  pdfBytes: Uint8Array,
+  mapping: Mapping,
+  values: FormValues,
+  opts: FillOptions = {},
+): Promise<FillResult> {
+  const settings = opts.settings ?? DEFAULT_PRINT;
+  const warnings: FillWarning[] = [];
+  const src = await PDFDocument.load(pdfBytes);
+  const out = await PDFDocument.create();
+  const signatureCache = new Map<Uint8Array, PDFImage>(); // one embed per image, however many places it is used
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const labelFont = await out.embedFont(StandardFonts.Helvetica);
+
+  const pageCount = src.getPageCount();
+  const pages = opts.pages ?? Array.from({ length: pageCount }, (_, i) => i);
+
+  for (const i of pages) {
+    if (i < 0 || i >= pageCount) continue;
+    const srcPage = src.getPage(i);
+    const { width: W, height: H } = srcPage.getSize();
+    const T = computeTransform(settings, W, H);
+    const page = out.addPage([T.outW, T.outH]);
+
+    if (settings.mode === 'merged') {
+      const [embedded] = await out.embedPdf(src, [i]);
+      page.drawPage(embedded!, { x: T.ox, y: T.outH - T.oy - H * T.s, width: W * T.s, height: H * T.s });
+    }
+
+    for (const f of mapping.fields.filter((m) => m.page === i)) {
+      if (opts.debug) drawDebug(page, labelFont, f, T);
+      if (f.type === 'signature') {
+        const png = opts.images?.[f.key];
+        if (png) {
+          try {
+            let emb = signatureCache.get(png);
+            if (!emb) signatureCache.set(png, (emb = await out.embedPng(png)));
+            drawSignature(page, emb, f, T);
+          } catch {
+            warnings.push({ key: f.key, message: 'Signature image could not be read; left blank' });
+          }
+        }
+        continue;
+      }
+      const v = values[f.key];
+      if (v === undefined || v === '' || v === false) continue;
+      drawField(page, font, f, v, T, warnings);
+    }
+  }
+
+  // Values the caller supplied that have nowhere to go on the form.
+  const mappedKeys = new Set(mapping.fields.map((f) => f.key));
+  for (const [k, v] of Object.entries(values)) {
+    if ((v === undefined || v === '' || v === false) || mappedKeys.has(k)) continue;
+    warnings.push({ key: k, message: 'Has a value but no place on the form (not mapped yet)' });
+  }
+
+  return { bytes: await out.save(), warnings };
+}
+
+/** Fit the image inside the field box, keeping its shape, centred and sitting on the bottom edge. */
+function drawSignature(page: PDFPage, img: PDFImage, f: SignatureField, T: Transform) {
+  const k = Math.min(f.w / img.width, f.h / img.height);
+  const w = img.width * k;
+  const h = img.height * k;
+  const x = f.x + (f.w - w) / 2;
+  const yBottom = f.y + f.h;
+  page.drawImage(img, { x: T.ox + x * T.s, y: T.outH - (T.oy + yBottom * T.s), width: w * T.s, height: h * T.s });
+}
+
+function drawField(page: PDFPage, font: PDFFont, f: Field, v: string | true, T: Transform, warnings: FillWarning[]) {
+  const X = (x: number) => T.ox + x * T.s;
+  const Y = (y: number) => T.outH - (T.oy + y * T.s);
+
+  if (f.type === 'check') {
+    if (v !== true && !/^(true|yes|x|1)$/i.test(String(v))) return;
+    const p = (fx: number, fy: number) => ({ x: X(f.x + f.w * fx), y: Y(f.y + f.h * fy) });
+    const thickness = Math.max(0.9, Math.min(f.w, f.h) * 0.13) * T.s;
+    page.drawLine({ start: p(0.2, 0.55), end: p(0.42, 0.8), thickness, color: INK });
+    page.drawLine({ start: p(0.42, 0.8), end: p(0.82, 0.2), thickness, color: INK });
+    return;
+  }
+
+  if (typeof v !== 'string') return;
+  const clean = sanitizeForPdf(v);
+  if (clean.replaced.length) {
+    warnings.push({ key: f.key, message: `Characters not printable, replaced with "?": ${[...new Set(clean.replaced)].join(' ')}` });
+  }
+  const text = clean.text;
+
+  if (f.type === 'grid') {
+    const g = resolveGrid(f);
+    const layout = wrapGrid(text, g.cols, g.rows);
+    if (layout.truncated) {
+      warnings.push({ key: f.key, message: `Too long for ${g.cols}×${g.rows} boxes; the end was cut off` });
+    }
+    layout.lines.forEach((line, r) => {
+      const top = g.rowEdges[r]!;
+      const cellH = g.rowEdges[r + 1]! - top;
+      [...line].forEach((ch, c) => {
+        if (ch === ' ') return;
+        const left = g.colEdges[c]!;
+        const cellW = g.colEdges[c + 1]! - left;
+        const size = Math.min(f.size ?? 10, cellH * 0.72, cellW * 0.9);
+        const w = font.widthOfTextAtSize(ch, size);
+        if (f.clear) {
+          const inset = 0.9;
+          page.drawRectangle({
+            x: X(left + inset),
+            y: Y(top + cellH - inset),
+            width: (cellW - 2 * inset) * T.s,
+            height: (cellH - 2 * inset) * T.s,
+            color: rgb(1, 1, 1),
+          });
+        }
+        const cx = left + cellW / 2;
+        const baseline = top + cellH / 2 + (CAP_HEIGHT * size) / 2;
+        page.drawText(ch, { x: X(cx) - (w * T.s) / 2, y: Y(baseline), size: size * T.s, font, color: INK });
+      });
+    });
+    return;
+  }
+
+  if (f.type === 'text') {
+    if (f.clear) {
+      page.drawRectangle({ x: X(f.x), y: Y(f.y + f.h), width: f.w * T.s, height: f.h * T.s, color: rgb(1, 1, 1) });
+    }
+    let size = Math.min(f.size ?? 9, f.h * 0.8);
+    const width = font.widthOfTextAtSize(text, size);
+    if (width > f.w) size = Math.max(5.5, (size * f.w) / width);
+    let shown = text;
+    while (shown.length > 1 && font.widthOfTextAtSize(shown, size) > f.w) shown = shown.slice(0, -1);
+    if (shown.length < text.length) warnings.push({ key: f.key, message: 'Too long for the line; the end was cut off' });
+    const baseline = f.y + f.h / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(shown, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+    return;
+  }
+
+  if (f.type !== 'paragraph') return;
+  const size = f.size ?? 9;
+  const layout = wrapWords(text, font, size, f.w - 2, f.lines);
+  if (layout.truncated) warnings.push({ key: f.key, message: `Too long for ${f.lines} lines; the end was cut off` });
+  layout.lines.forEach((line, i) => {
+    const baseline = f.y + i * f.lineH + f.lineH / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(line, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+  });
+}
+
+function drawDebug(page: PDFPage, font: PDFFont, f: Field, T: Transform) {
+  const b = fieldBounds(f);
+  const x = T.ox + b.x * T.s;
+  const yTop = T.outH - (T.oy + b.y * T.s);
+  page.drawRectangle({
+    x,
+    y: yTop - b.h * T.s,
+    width: b.w * T.s,
+    height: b.h * T.s,
+    borderColor: rgb(0.85, 0.1, 0.1),
+    borderWidth: 0.5,
+    opacity: 0,
+    borderOpacity: 0.8,
+  });
+  page.drawText(sanitizeForPdf(f.key).text, { x: x + 1, y: yTop + 1, size: 3.6 * T.s, font, color: rgb(0.85, 0.1, 0.1) });
+}
+
+/**
+ * Values that fill every mapped box with characters and tick every check, to eyeball a mapping's
+ * alignment (and wrapping) without any client data.
+ */
+export function stressValues(mapping: Mapping): FormValues {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const out: FormValues = {};
+  for (const f of mapping.fields) {
+    if (f.type === 'check') out[f.key] = true;
+    else if (f.type === 'grid') out[f.key] = alphabet.repeat(Math.ceil((f.cols * (f.rows ?? 1)) / alphabet.length)).slice(0, f.cols * (f.rows ?? 1));
+    else if (f.type === 'text') out[f.key] = 'SAMPLE TEXT';
+    else if (f.type === 'paragraph') out[f.key] = 'SAMPLE PARAGRAPH TEXT '.repeat(40);
+  }
+  return out;
+}
+
+=== FILE: src/engine/mapping.ts ===
+import { z } from 'zod';
+
+/**
+ * A mapping says WHERE each value goes on a blank PDF. Coordinates are PDF points measured
+ * from the TOP-LEFT of the original (unscaled) page, so they match what you see on screen.
+ *
+ * Four field types:
+ *  - grid:      one character per box, wrapping across rows (most fields on the ORC forms)
+ *  - check:     a tick drawn in a box when the value is true
+ *  - text:      one line of text in a rectangle, shrunk to fit
+ *  - paragraph: word-wrapped text over ruled lines
+ */
+const base = { key: z.string().min(1), page: z.number().int().min(0) };
+const num = z.number();
+
+export const gridFieldSchema = z.object({
+  type: z.literal('grid'),
+  ...base,
+  cols: z.number().int().min(1),
+  rows: z.number().int().min(1).optional(),
+  /** Uniform grid: top-left of the first cell and the cell size. */
+  x: num.optional(),
+  y: num.optional(),
+  cellW: num.positive().optional(),
+  cellH: num.positive().optional(),
+  /** Irregular grid: explicit edges (cols + 1 values / rows + 1 values). Overrides x/cellW and y/cellH. */
+  colEdges: z.array(num).min(2).optional(),
+  rowEdges: z.array(num).min(2).optional(),
+  size: num.positive().optional(),
+  /** Paint over each box's printed content (e.g. the blue "D D M M Y Y Y Y" hints) before writing in it. */
+  clear: z.boolean().optional(),
+});
+
+export const checkFieldSchema = z.object({
+  type: z.literal('check'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+});
+
+export const textFieldSchema = z.object({
+  type: z.literal('text'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+  size: num.positive().optional(),
+  /** Paint the rectangle white first, to cover printed text (e.g. the year "2020" on Form 26C). Only when there is a value. */
+  clear: z.boolean().optional(),
+});
+
+export const paragraphFieldSchema = z.object({
+  type: z.literal('paragraph'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  lineH: num.positive(),
+  lines: z.number().int().min(1),
+  size: num.positive().optional(),
+});
+
+/** A rectangle where a person's signature image is placed (above the dotted line). */
+export const signatureFieldSchema = z.object({
+  type: z.literal('signature'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+});
+
+export const fieldSchema = z.discriminatedUnion('type', [
+  gridFieldSchema,
+  checkFieldSchema,
+  textFieldSchema,
+  paragraphFieldSchema,
+  signatureFieldSchema,
+]);
+
+export const mappingSchema = z.object({
+  form: z.string().min(1),
+  version: z.literal(1),
+  fields: z.array(fieldSchema),
+});
+
+export type GridField = z.infer<typeof gridFieldSchema>;
+export type CheckField = z.infer<typeof checkFieldSchema>;
+export type TextField = z.infer<typeof textFieldSchema>;
+export type ParagraphField = z.infer<typeof paragraphFieldSchema>;
+export type SignatureField = z.infer<typeof signatureFieldSchema>;
+export type Field = z.infer<typeof fieldSchema>;
+export type Mapping = z.infer<typeof mappingSchema>;
+export type FieldType = Field['type'];
+
+export interface ResolvedGrid {
+  cols: number;
+  rows: number;
+  colEdges: number[];
+  rowEdges: number[];
+}
+
+function uniform(start: number | undefined, step: number | undefined, n: number, what: string): number[] {
+  if (start === undefined || step === undefined) {
+    throw new Error(`grid needs ${what} edges, or both its start and cell size`);
+  }
+  return Array.from({ length: n + 1 }, (_, i) => start + i * step);
+}
+
+/** Turn a grid field into explicit column and row edges. Throws if it is inconsistent. */
+export function resolveGrid(f: GridField): ResolvedGrid {
+  const rows = f.rows ?? 1;
+  const colEdges = f.colEdges ?? uniform(f.x, f.cellW, f.cols, 'column');
+  const rowEdges = f.rowEdges ?? uniform(f.y, f.cellH, rows, 'row');
+  if (colEdges.length !== f.cols + 1) throw new Error(`colEdges has ${colEdges.length} values, expected ${f.cols + 1}`);
+  if (rowEdges.length !== rows + 1) throw new Error(`rowEdges has ${rowEdges.length} values, expected ${rows + 1}`);
+  return { cols: f.cols, rows, colEdges, rowEdges };
+}
+
+export interface MappingCheck {
+  mapping?: Mapping;
+  issues: string[];
+}
+
+/** Parse and sanity-check a mapping from untrusted JSON (a file, or an edit in the calibration tool). */
+export function validateMapping(raw: unknown): MappingCheck {
+  const parsed = mappingSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { issues: parsed.error.issues.map((i) => `${i.path.join('.') || 'mapping'}: ${i.message}`) };
+  }
+  const issues: string[] = [];
+  parsed.data.fields.forEach((f, i) => {
+    if (f.type !== 'grid') return;
+    try {
+      resolveGrid(f);
+    } catch (e) {
+      issues.push(`fields.${i} (${f.key}): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
+  return issues.length ? { issues } : { mapping: parsed.data, issues };
+}
+
+/** Bounding box of a field in page points (top-left origin). */
+export function fieldBounds(f: Field): { x: number; y: number; w: number; h: number } {
+  switch (f.type) {
+    case 'grid': {
+      const g = resolveGrid(f);
+      const x0 = g.colEdges[0]!;
+      const y0 = g.rowEdges[0]!;
+      return { x: x0, y: y0, w: g.colEdges[g.cols]! - x0, h: g.rowEdges[g.rows]! - y0 };
+    }
+    case 'check':
+    case 'text':
+    case 'signature':
+      return { x: f.x, y: f.y, w: f.w, h: f.h };
+    case 'paragraph':
+      return { x: f.x, y: f.y, w: f.w, h: f.lineH * f.lines };
+  }
+}
+
+/** Move a field by (dx, dy) points. Edge arrays move with it. */
+export function nudgeField<T extends Field>(f: T, dx: number, dy: number): T {
+  const out = { ...f } as Field;
+  if (out.type === 'grid') {
+    if (out.colEdges) out.colEdges = out.colEdges.map((v) => v + dx);
+    if (out.rowEdges) out.rowEdges = out.rowEdges.map((v) => v + dy);
+    if (out.x !== undefined) out.x += dx;
+    if (out.y !== undefined) out.y += dy;
+  } else {
+    out.x += dx;
+    out.y += dy;
+  }
+  return out as T;
+}
+
+/** Round to 2 decimals so saved mappings stay readable. */
+export const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** One field per line: readable and easy to diff when you commit a calibrated mapping. */
+export function formatMapping(m: Mapping): string {
+  const head = `{\n "form": ${JSON.stringify(m.form)},\n "version": ${m.version},\n "fields": [\n`;
+  return head + m.fields.map((f) => '  ' + JSON.stringify(f)).join(',\n') + '\n ]\n}\n';
+}
+
+=== FILE: src/schema/registration.ts ===
+import { z } from 'zod';
+import { addressSchema } from './address';
+import { count, ghanaCard, isoDate, money, optional, optionalText, phone, text, tin } from './common';
+import { businessCommonShape } from './business';
+
+/** Limits for now; more than this needs the ORC's supplementary sheets (not generated yet). */
+export const MAX_DIRECTORS = 2;
+export const MAX_SUBSCRIBERS = 2;
+
+export const ENDINGS = ['LTD', 'LIMITED COMPANY'] as const;
+export const ATTESTATIONS = ['directors', 'stamp'] as const;
+/** The seven tick-boxes under "Professional qualification" in section L of Form 3. */
+export const SECRETARY_QUALIFICATIONS = [
+  'Tertiary level qualification',
+  'Company Secretary Trainee',
+  'Barrister or Solicitor in the Republic',
+  'Institute of Chartered Accountants',
+  'Under the supervision of a qualified Company Secretary',
+  'Institute of Chartered Secretaries and Administrators',
+  'Academic qualification / professional body member',
+] as const;
+
+export const OWNERSHIP = ['Owner Occupied', 'Rented', 'Free Use'] as const;
+
+/** Form A: Registration of Business Name, Sole Proprietorship. */
+export const soleProprietorshipSchema = z.object({
+  kind: z.literal('sole'),
+  businessName: text,
+  /** "Date of Commencement" */
+  commencementDate: isoDate,
+  proprietorId: z.string({ error: 'Choose the proprietor' }).min(1, 'Choose the proprietor'),
+  ownership: z.enum(OWNERSHIP, { error: 'Choose ownership of premises' }),
+  /** Only asked when ownership is "Owner Occupied". */
+  partRented: z.boolean().optional(),
+  landlordName: optionalText,
+  ...businessCommonShape,
+});
+
+/** Form 3: Application to register a company with shares. */
+export const companySchema = z.object({
+  kind: z.literal('company'),
+  companyType: z.literal('shares'),
+  companyName: text,
+  /** The "Ending With" tick-box. */
+  ending: z.enum(ENDINGS, { error: 'Choose LTD or LIMITED COMPANY' }),
+  /** "Nature of Business of the Company" (objects). Optional for ordinary companies. */
+  objects: optionalText,
+  /** Who authenticates: two directors + secretary signatures (no stamp), or a company stamp with director + secretary. */
+  attestation: z.enum(ATTESTATIONS).optional(),
+  secretaryQualifications: z
+    .array(z.enum(SECRETARY_QUALIFICATIONS), { error: 'Tick the secretary qualification(s)' })
+    .min(1, 'Tick the secretary qualification(s)'),
+  constitution: z.enum(['standard', 'registered'], { error: 'Choose a constitution' }),
+  /** "Presented By": name and TIN of whoever submits to the Registrar (you, usually). */
+  presentedBy: z.object({ name: text, tin: optional(tin) }, { error: 'Required' }),
+  /** Where and when the director forms are signed (26A/26B date, 26C "declared at" and date). Leave empty to fill by hand. */
+  signing: z.object({ place: optionalText, date: optional(isoDate) }).optional(),
+  directorIds: z
+    .array(z.string().min(1))
+    .min(2, 'A company needs at least two directors')
+    .max(MAX_DIRECTORS, `At most ${MAX_DIRECTORS} directors supported for now`),
+  secretaryId: z.string({ error: 'Choose the company secretary' }).min(1, 'Choose the company secretary'),
+  subscribers: z
+    .array(
+      z.object({
+        personId: z.string().min(1),
+        sharesToTake: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+        considerationCash: money,
+      }),
+    )
+    .min(1, 'At least one subscriber')
+    .max(MAX_SUBSCRIBERS, `At most ${MAX_SUBSCRIBERS} subscribers supported for now`),
+  auditor: z.object(
+    {
+      firmName: text,
+      tin: optional(tin),
+      ghanaCard: optional(ghanaCard),
+      poBox: optionalText,
+      pmbDtd: optionalText,
+      officePhone: optional(phone),
+      mobile: phone,
+      address: addressSchema,
+    },
+    { error: 'Required' },
+  ),
+  shares: z.object(
+    {
+      authorisedEquity: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+      authorisedPreference: count.optional(),
+      /** GHS */
+      statedCapital: money,
+    },
+    { error: 'Required' },
+  ),
+  ...businessCommonShape,
+});
+
+export const registrationSchema = z.discriminatedUnion('kind', [soleProprietorshipSchema, companySchema]);
+
+export type SoleProprietorship = z.output<typeof soleProprietorshipSchema>;
+export type Company = z.output<typeof companySchema>;
+export type Registration = z.output<typeof registrationSchema>;
+export type RegistrationInput = z.input<typeof registrationSchema>;
+export type RegistrationKind = Registration['kind'];
+
+=== FILE: src/forms/consent.ts ===
+import type { ClientDoc, PersonDraft } from '../domain/client';
+import { isRealDate } from '../lib/format';
+import { B, fullName } from './helpers';
+import { phone } from './helpers';
+
+type Reg = {
+  companyName?: string;
+  ending?: string;
+  signing?: { place?: string; date?: string };
+  directorIds?: string[];
+  secretaryId?: string;
+};
+
+export const companyReg = (doc: ClientDoc) => doc.registration as Reg;
+export const personById = (doc: ClientDoc, id: string | undefined): PersonDraft | undefined =>
+  doc.people.find((x) => x.id === id);
+
+/** "FRESH FOODS GHANA LTD" as it will appear on the Registrar's certificate. */
+export function companyFullName(reg: Reg): string {
+  return B([reg.companyName, reg.ending].filter(Boolean).join(' '));
+}
+
+/** One-line residential address: house, landmark, street, town, district, with the GPS code in brackets. */
+export function residenceLine(p: PersonDraft | undefined): string {
+  const a = p?.residential;
+  if (!a) return '';
+  const main = [a.houseNo, a.streetName, a.city, a.district].filter(Boolean).join(', ');
+  return B(a.digitalAddress ? `${main} (${a.digitalAddress})` : main);
+}
+
+export function contactLine(p: PersonDraft | undefined): string {
+  return [phone(p?.mobile1), phone(p?.mobile2)].filter(Boolean).join(' / ');
+}
+
+/** "DD/MM/YYYY" for a signing date, '' when unset or not a real date. */
+export function slashDate(iso: string | undefined): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso) || !isRealDate(iso)) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+export const MONTHS = ['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
+
+export { fullName };
+
+=== FILE: src/forms/form26a/index.ts ===
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_26A_KEYS } from './keys';
+import { buildForm26aCopies } from './values';
+
+export const form26a: FormDef = {
+  id: 'form-26a',
+  title: 'Form 26A: Consent to act as director (one per director)',
+  kind: 'company',
+  pdfUrl: formUrl('form-26a.pdf'),
+  mappingUrl: formUrl('form-26a.mapping.json'),
+  keys: FORM_26A_KEYS,
+  copies: buildForm26aCopies,
+  buildValues: (doc) => buildForm26aCopies(doc)[0]!.values,
+  signers: (doc) => buildForm26aCopies(doc)[0]!.signers,
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/form26a/keys.ts ===
+import type { KeyDef } from '../types';
+
+// Generated by /tmp/tools/mk_consent.py: edit the mapping JSON, then re-run, or calibrate in the app.
+export const FORM_26A_KEYS: KeyDef[] = [
+  { key: 'company.name', label: 'Proposed company name (with LTD / LIMITED COMPANY)', type: 'text', section: '26A', page: 0 },
+  { key: 'person.name', label: 'Full name', type: 'text', section: '26A', page: 0 },
+  { key: 'person.formerName', label: 'Former name', type: 'text', section: '26A', page: 0 },
+  { key: 'person.poBox', label: 'P. O. Box number', type: 'text', section: '26A', page: 0 },
+  { key: 'person.residence', label: 'Residential address', type: 'text', section: '26A', page: 0 },
+  { key: 'person.contact', label: 'Contact number', type: 'text', section: '26A', page: 0 },
+  { key: 'person.signature', label: 'Signature', type: 'signature', section: '26A', page: 0 },
+  { key: 'date', label: 'Date', type: 'text', section: '26A', page: 0 },
+];
+
+=== FILE: src/forms/form26a/values.ts ===
+import type { ClientDoc } from '../../domain/client';
+import { companyFullName, companyReg, contactLine, personById, residenceLine, slashDate } from '../consent';
+import { B, fullName } from '../helpers';
+import type { FormCopy } from '../types';
+
+/** Form 26A: one sheet per director. */
+export function buildForm26aCopies(doc: ClientDoc): FormCopy[] {
+  const reg = companyReg(doc);
+  const ids: (string | undefined)[] = reg.directorIds?.length ? reg.directorIds : [undefined];
+  return ids.map((id, i) => {
+    const p = personById(doc, id);
+    return {
+      label: `Director ${i + 1}${p ? `: ${fullName(p)}` : ''}`,
+      values: {
+        'company.name': companyFullName(reg),
+        'person.name': fullName(p),
+        'person.formerName': B(p?.formerName),
+        'person.poBox': B(p?.boxNumber),
+        'person.residence': residenceLine(p),
+        'person.contact': contactLine(p),
+        date: slashDate(reg.signing?.date),
+      },
+      signers: { 'person.signature': id },
+    };
+  });
+}
+
+=== FILE: src/forms/form26b/index.ts ===
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_26B_KEYS } from './keys';
+import { buildForm26bCopies } from './values';
+
+export const form26b: FormDef = {
+  id: 'form-26b',
+  title: 'Form 26B: Consent to act as secretary',
+  kind: 'company',
+  pdfUrl: formUrl('form-26b.pdf'),
+  mappingUrl: formUrl('form-26b.mapping.json'),
+  keys: FORM_26B_KEYS,
+  copies: buildForm26bCopies,
+  buildValues: (doc) => buildForm26bCopies(doc)[0]!.values,
+  signers: (doc) => buildForm26bCopies(doc)[0]!.signers,
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/form26b/keys.ts ===
+import type { KeyDef } from '../types';
+
+// Generated by /tmp/tools/mk_consent.py: edit the mapping JSON, then re-run, or calibrate in the app.
+export const FORM_26B_KEYS: KeyDef[] = [
+  { key: 'company.name', label: 'Company name (with LTD / LIMITED COMPANY)', type: 'text', section: '26B', page: 0 },
+  { key: 'person.name', label: 'Full name', type: 'text', section: '26B', page: 0 },
+  { key: 'person.formerName', label: 'Former name', type: 'text', section: '26B', page: 0 },
+  { key: 'person.residence', label: 'Residential address', type: 'text', section: '26B', page: 0 },
+  { key: 'person.poBox', label: 'P. O. Box number', type: 'text', section: '26B', page: 0 },
+  { key: 'person.mobile', label: 'Mobile number', type: 'text', section: '26B', page: 0 },
+  { key: 'person.qualification', label: 'Qualification under Section 211(3)', type: 'paragraph', section: '26B', page: 0, lines: 3 },
+  { key: 'person.signature', label: 'Signature', type: 'signature', section: '26B', page: 0 },
+  { key: 'date', label: 'Date', type: 'text', section: '26B', page: 0 },
+];
+
+=== FILE: src/forms/form26b/values.ts ===
+import type { ClientDoc } from '../../domain/client';
+import { companyFullName, companyReg, personById, residenceLine, slashDate } from '../consent';
+import { B, fullName, phone } from '../helpers';
+import type { FormCopy } from '../types';
+
+/** Form 26B: one sheet, for the company secretary. */
+export function buildForm26bCopies(doc: ClientDoc): FormCopy[] {
+  const reg = companyReg(doc);
+  const p = personById(doc, reg.secretaryId);
+  const quals = ((doc.registration as { secretaryQualifications?: (string | undefined)[] }).secretaryQualifications ?? []).filter(Boolean);
+  return [
+    {
+      label: p ? `Secretary: ${fullName(p)}` : 'Secretary',
+      values: {
+        'company.name': companyFullName(reg),
+        'person.name': fullName(p),
+        'person.formerName': B(p?.formerName),
+        'person.residence': residenceLine(p),
+        'person.poBox': B(p?.boxNumber),
+        'person.mobile': phone(p?.mobile1),
+        'person.qualification': B(quals.join('; ')),
+        date: slashDate(reg.signing?.date),
+      },
+      signers: { 'person.signature': reg.secretaryId },
+    },
+  ];
+}
+
+=== FILE: src/forms/form26c/index.ts ===
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_26C_KEYS } from './keys';
+import { buildForm26cCopies } from './values';
+
+export const form26c: FormDef = {
+  id: 'form-26c',
+  title: 'Form 26C: Statutory declaration (one per director)',
+  kind: 'company',
+  pdfUrl: formUrl('form-26c.pdf'),
+  mappingUrl: formUrl('form-26c.mapping.json'),
+  keys: FORM_26C_KEYS,
+  copies: (doc) => buildForm26cCopies(doc),
+  buildValues: (doc) => buildForm26cCopies(doc)[0]!.values,
+  signers: (doc) => buildForm26cCopies(doc)[0]!.signers,
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/form26c/keys.ts ===
+import type { KeyDef } from '../types';
+
+// Generated by /tmp/tools/mk_consent.py: edit the mapping JSON, then re-run, or calibrate in the app.
+export const FORM_26C_KEYS: KeyDef[] = [
+  { key: 'person.name', label: 'Statutory declaration by (full name)', type: 'text', section: '26C', page: 0 },
+  { key: 'declarant.name', label: 'I, (full name)', type: 'text', section: '26C', page: 0 },
+  { key: 'declarant.houseNo', label: 'House number', type: 'text', section: '26C', page: 0 },
+  { key: 'declarant.landmark', label: 'Landmark', type: 'text', section: '26C', page: 0 },
+  { key: 'declarant.street', label: 'Street name', type: 'text', section: '26C', page: 0 },
+  { key: 'declarant.town', label: 'Location (town and city)', type: 'text', section: '26C', page: 0 },
+  { key: 'declared.at', label: 'Declared at', type: 'text', section: '26C', page: 0 },
+  { key: 'dated.day', label: 'Day', type: 'text', section: '26C', page: 0 },
+  { key: 'dated.month', label: 'Month', type: 'text', section: '26C', page: 0 },
+  { key: 'dated.year', label: 'Year (covers the printed 2020)', type: 'text', section: '26C', page: 0 },
+  { key: 'applicant.signature', label: 'Signature of applicant', type: 'signature', section: '26C', page: 0 },
+  { key: 'applicant.name', label: 'Full name of applicant', type: 'text', section: '26C', page: 0 },
+];
+
+=== FILE: src/forms/form26c/values.ts ===
+import type { ClientDoc } from '../../domain/client';
+import { MONTHS, companyReg, personById } from '../consent';
+import { B, fullName } from '../helpers';
+import type { FormCopy } from '../types';
+
+/**
+ * Form 26C: one statutory declaration per director. The year is printed as "2020" on the blank, so it is always
+ * written over: the signing date's year, or this year when no date is set.
+ */
+export function buildForm26cCopies(doc: ClientDoc, now: Date = new Date()): FormCopy[] {
+  const reg = companyReg(doc);
+  const ids: (string | undefined)[] = reg.directorIds?.length ? reg.directorIds : [undefined];
+  const iso = reg.signing?.date;
+  const m = iso && /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  const year = m ? m[1]! : String(now.getFullYear());
+  const day = m ? String(Number(m[3])) : '';
+  const month = m ? (MONTHS[Number(m[2]) - 1] ?? '') : '';
+  return ids.map((id, i) => {
+    const p = personById(doc, id);
+    const a = p?.residential;
+    const name = fullName(p);
+    return {
+      label: `Director ${i + 1}${p ? `: ${name}` : ''}`,
+      values: {
+        'person.name': name,
+        'declarant.name': name,
+        'declarant.houseNo': B(a?.houseNo),
+        'declarant.landmark': B(a?.landmark),
+        'declarant.street': B(a?.streetName),
+        'declarant.town': B(a?.city),
+        'declared.at': B(reg.signing?.place),
+        'dated.day': day,
+        'dated.month': month,
+        'dated.year': year,
+        'applicant.name': name,
+      },
+      signers: { 'applicant.signature': id },
+    };
+  });
+}
+
+=== FILE: src/forms/registry.ts ===
+import { form26a } from './form26a';
+import { form26b } from './form26b';
+import { form26c } from './form26c';
+import { form3 } from './form3';
+import { formA } from './formA';
+import { formAppliesTo, type FormDef } from './types';
+import type { RegistrationKind } from '../schema/registration';
+
+/** Every form the app can fill. Adding a form = a PDF + mapping in public/forms, a key list and a values builder. */
+export const FORMS: FormDef[] = [formA, form3, form26a, form26b, form26c];
+
+export const getForm = (id: string): FormDef | undefined => FORMS.find((f) => f.id === id);
+
+/** The forms that go with a registration, in filing order (the main form first). */
+export const formsFor = (kind: RegistrationKind): FormDef[] => FORMS.filter((f) => formAppliesTo(f, kind));
+
+=== FILE: src/forms/render.ts ===
+import { PDFDocument } from 'pdf-lib';
+import type { ClientDoc } from '../domain/client';
+import { fillForm, type FillWarning } from '../engine/fillPdf';
+import type { Mapping } from '../engine/mapping';
+import type { PrintSettings } from '../engine/printSettings';
+import { formCopies, type FormDef } from './types';
+
+export interface RenderOptions {
+  settings: PrintSettings;
+  /** Signature PNGs by person id; omit to leave every signature space blank. */
+  signatures?: Record<string, Uint8Array>;
+  debug?: boolean;
+}
+
+export interface RenderResult {
+  bytes: Uint8Array;
+  warnings: (FillWarning & { copy?: string })[];
+  /** Signature spaces on the sheets that got an image / exist in total. */
+  signed: { have: number; of: number };
+  copies: number;
+}
+
+/** Fill every copy of a form (one per director etc.) and join them into one PDF, in order. */
+export async function renderForm(
+  form: FormDef,
+  doc: ClientDoc,
+  pdf: Uint8Array,
+  mapping: Mapping,
+  opts: RenderOptions,
+): Promise<RenderResult> {
+  const copies = formCopies(form, doc);
+  const warnings: RenderResult['warnings'] = [];
+  const parts: Uint8Array[] = [];
+  let have = 0;
+  let of = 0;
+  for (const c of copies) {
+    const images: Record<string, Uint8Array> = {};
+    for (const [k, pid] of Object.entries(c.signers)) {
+      of++;
+      const img = pid ? opts.signatures?.[pid] : undefined;
+      if (img) {
+        images[k] = img;
+        have++;
+      }
+    }
+    const r = await fillForm(pdf, mapping, c.values, {
+      settings: opts.settings,
+      images,
+      pages: form.pages,
+      debug: opts.debug,
+    });
+    for (const w of r.warnings) warnings.push(c.label ? { ...w, copy: c.label } : w);
+    parts.push(r.bytes);
+  }
+  if (parts.length === 1) return { bytes: parts[0]!, warnings, signed: { have, of }, copies: 1 };
+  const out = await PDFDocument.create();
+  for (const b of parts) {
+    const src = await PDFDocument.load(b);
+    for (const p of await out.copyPages(src, src.getPageIndices())) out.addPage(p);
+  }
+  return { bytes: await out.save(), warnings, signed: { have, of }, copies: parts.length };
+}
+
+/** Every person whose signature any copy of this form could use. */
+export function signerIds(form: FormDef, doc: ClientDoc): string[] {
+  const ids = new Set<string>();
+  for (const c of formCopies(form, doc)) for (const id of Object.values(c.signers)) if (id) ids.add(id);
+  return [...ids];
+}
+
+=== FILE: src/forms/sample.ts ===
+import type { ClientDoc } from '../domain/client';
+
+const address = {
+  houseNo: 'H/NO 12 ADWOA CLOSE',
+  streetName: 'LIBERATION ROAD',
+  city: 'TAKORADI',
+  district: 'SEKONDI-TAKORADI',
+  region: 'Western' as const,
+  digitalAddress: 'WS-143-6447',
+};
+
+/** A fully filled sole proprietorship: used for previews in the calibration tool and in tests. */
+export function sampleSoleClient(): ClientDoc {
+  return {
+    id: 'sample-sole',
+    label: 'Sample: Kofi Fresh Foods',
+    kind: 'sole',
+    status: 'draft',
+    people: [
+      {
+        id: 'p1',
+        title: 'Mr',
+        firstName: 'Kofi',
+        middleName: 'Asante',
+        lastName: 'Mensah',
+        gender: 'Male',
+        dob: '1990-05-14',
+        placeOfBirth: 'Takoradi',
+        nationality: 'Ghanaian',
+        occupation: 'Trader',
+        ghanaCard: 'GHA-123456789-0',
+        tin: 'GHA-123456789-0',
+        mobile1: '0244123456',
+        email: 'kofi.mensah@example.com',
+        residential: { ...address, houseNo: 'H/NO 7 PALM AVENUE', digitalAddress: 'WS-021-3345' },
+      },
+    ],
+    registration: {
+      kind: 'sole',
+      businessName: 'Kofi and Sons Fresh Farm Produce and General Merchandise',
+      commencementDate: '2026-12-01',
+      proprietorId: 'p1',
+      ownership: 'Rented',
+      sectors: ['Food Industry', 'Commerce/ Trading'],
+      isicCodes: ['4721', '0111'],
+      activityDescription: 'Retail sale of fresh farm produce, groceries and household goods.',
+      registeredOffice: address,
+      principalSameAsRegistered: true,
+      postal: { type: 'P O BOX', number: '123', town: 'Takoradi', region: 'Western' },
+      contact: { email: 'info@kofifresh.example.com', mobile1: '0244123456', phone1: '0312012345' },
+      revenueEnvisaged: 50000,
+      employeesEnvisaged: 3,
+      bop: 'later',
+    },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+/** A fully filled company with shares: two directors who are also the subscribers, plus a separate secretary. */
+export function sampleCompanyClient(): ClientDoc {
+  const sole = sampleSoleClient();
+  const base = sole.people[0]!;
+  const occ = { ...address, houseNo: 'PLOT 4 HARBOUR ROAD', digitalAddress: 'WS-010-2020' };
+  const p1 = { ...base, id: 'p1', occupationalAddress: occ, otherDirectorships: 'NONE', declarations: { insolvent: false } };
+  const p2 = {
+    ...base, id: 'p2', title: 'Mrs' as const, firstName: 'Ama', middleName: 'Serwaa', lastName: 'Boateng', gender: 'Female' as const,
+    dob: '1988-11-02', ghanaCard: 'GHA-987654321-1', tin: 'GHA-987654321-1', mobile1: '0551234567', email: 'ama.boateng@example.com',
+    occupationalAddress: occ, otherDirectorships: 'NONE',
+  };
+  const p3 = {
+    ...base, id: 'p3', title: 'Mr' as const, firstName: 'Yaw', middleName: undefined, lastName: 'Darko', dob: '1985-03-21',
+    ghanaCard: 'GHA-555555555-5', tin: undefined, mobile1: '0201234567', email: 'yaw.darko@example.com',
+  };
+  return {
+    id: 'sample-co',
+    label: 'Sample: Fresh Foods Ghana Ltd',
+    kind: 'company',
+    status: 'draft',
+    people: [p1, p2, p3],
+    registration: {
+      ...sole.registration,
+      kind: 'company',
+      companyType: 'shares',
+      companyName: 'Fresh Foods Ghana',
+      ending: 'LTD',
+      constitution: 'standard',
+      presentedBy: { name: 'Jai Presenter', tin: 'GHA-111222333-4' },
+      directorIds: ['p1', 'p2'],
+      secretaryId: 'p3',
+      signing: { place: 'Takoradi', date: '2026-12-01' },
+      secretaryQualifications: ['Tertiary level qualification'],
+      subscribers: [
+        { personId: 'p1', sharesToTake: 600, considerationCash: 600 },
+        { personId: 'p2', sharesToTake: 400, considerationCash: 400 },
+      ],
+      auditor: { firmName: 'Mensima Audit and Advisory', tin: 'C0012345678', mobile: '0201112222', address, poBox: 'PO BOX 55' },
+      shares: { authorisedEquity: 1000, statedCapital: 1000 },
+      objects: 'Wholesale and retail of fresh farm produce.',
+      proprietorId: undefined,
+      businessName: undefined,
+      ownership: undefined,
+    } as never,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+=== FILE: src/forms/types.ts ===
+import type { ClientDoc } from '../domain/client';
+import type { FormValues } from '../engine/fillPdf';
+import type { FieldType } from '../engine/mapping';
+import type { RegistrationKind } from '../schema/registration';
+
+/** One thing a form can receive: its key, what it is, and a hint of the box layout to snap to. */
+export interface KeyDef {
+  key: string;
+  label: string;
+  type: FieldType;
+  /** Section letter/name on the form, used to group the list. */
+  section: string;
+  /** Zero-based page where this normally lives (the calibration tool jumps there). */
+  page: number;
+  /** Boxes per row / number of rows, for grids. */
+  cols?: number;
+  rows?: number;
+  /** Number of ruled lines, for paragraphs. */
+  lines?: number;
+}
+
+/** One printed sheet-set of a form: e.g. Form 26A is printed once per director. */
+export interface FormCopy {
+  /** Shown in the print panel, e.g. "Director 1: KOFI MENSAH". */
+  label: string;
+  values: FormValues;
+  /** Signature field key -> person id. */
+  signers: Record<string, string | undefined>;
+}
+
+export interface FormDef {
+  id: string;
+  title: string;
+  kind: RegistrationKind;
+  /** Every registration kind this form applies to (defaults to just `kind`). */
+  kinds?: RegistrationKind[];
+  /** Zero-based pages to print (default: all). Leave the instruction pages out. */
+  pages?: number[];
+  /** Forms printed once per person (directors, beneficial owners). Without it the form is printed once. */
+  copies?: (doc: ClientDoc) => FormCopy[];
+  /** Blank ORC PDF (put it in public/forms). */
+  pdfUrl: string;
+  /** Mapping shipped with the app; a calibration saved in the browser takes precedence. */
+  mappingUrl: string;
+  keys: KeyDef[];
+  /** Everything this form needs from a client record, as BLOCK-CAPITAL text and booleans. */
+  buildValues: (doc: ClientDoc) => FormValues;
+  /** Which person signs where: signature field key -> person id (undefined when the role is not filled yet). */
+  signers: (doc: ClientDoc) => Record<string, string | undefined>;
+  /** A fully filled example client, for previews and tests. */
+  sampleClient: () => ClientDoc;
+}
+
+const base = import.meta.env.BASE_URL;
+export const formUrl = (file: string) => `${base}forms/${file}`;
+
+export const formAppliesTo = (f: FormDef, kind: RegistrationKind) => (f.kinds ?? [f.kind]).includes(kind);
+
+/** The sheets to print for a client: the per-person copies, or one copy built from buildValues/signers. */
+export function formCopies(f: FormDef, doc: ClientDoc): FormCopy[] {
+  return f.copies ? f.copies(doc) : [{ label: '', values: f.buildValues(doc), signers: f.signers(doc) }];
+}
+
+=== FILE: public/forms/form-26a.mapping.json ===
+{
+ "form": "form-26a",
+ "version": 1,
+ "fields": [
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 246.7,
+   "w": 440.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 401.6,
+   "w": 462.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.formerName",
+   "page": 0,
+   "x": 71.3,
+   "y": 453.2,
+   "w": 462.0,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.poBox",
+   "page": 0,
+   "x": 71.3,
+   "y": 504.8,
+   "w": 450.9,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.residence",
+   "page": 0,
+   "x": 71.3,
+   "y": 556.3,
+   "w": 454.5,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.contact",
+   "page": 0,
+   "x": 71.3,
+   "y": 607.8,
+   "w": 454.5,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "signature",
+   "key": "person.signature",
+   "page": 0,
+   "x": 134.1,
+   "y": 635.4,
+   "w": 160,
+   "h": 32
+  },
+  {
+   "type": "text",
+   "key": "date",
+   "page": 0,
+   "x": 105.1,
+   "y": 685.7,
+   "w": 202.8,
+   "h": 14.0,
+   "size": 10
+  }
+ ]
+}
+
+=== FILE: public/forms/form-26b.mapping.json ===
+{
+ "form": "form-26b",
+ "version": 1,
+ "fields": [
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 191.6,
+   "w": 440.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 320.0,
+   "w": 462.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.formerName",
+   "page": 0,
+   "x": 71.3,
+   "y": 371.7,
+   "w": 462.0,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.residence",
+   "page": 0,
+   "x": 71.3,
+   "y": 423.2,
+   "w": 462.0,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.poBox",
+   "page": 0,
+   "x": 71.3,
+   "y": 474.7,
+   "w": 462.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.mobile",
+   "page": 0,
+   "x": 160.7,
+   "y": 500.4,
+   "w": 369.8,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "person.qualification",
+   "page": 0,
+   "x": 71.3,
+   "y": 545.4,
+   "w": 462.0,
+   "lineH": 25.75,
+   "lines": 3,
+   "size": 9.5
+  },
+  {
+   "type": "signature",
+   "key": "person.signature",
+   "page": 0,
+   "x": 134.1,
+   "y": 629.7,
+   "w": 160,
+   "h": 32
+  },
+  {
+   "type": "text",
+   "key": "date",
+   "page": 0,
+   "x": 108.3,
+   "y": 702.3,
+   "w": 221.2,
+   "h": 15.0,
+   "size": 10
+  }
+ ]
+}
+
+=== FILE: public/forms/form-26c.mapping.json ===
+{
+ "form": "form-26c",
+ "version": 1,
+ "fields": [
+  {
+   "type": "text",
+   "key": "person.name",
+   "page": 0,
+   "x": 160.9,
+   "y": 224.4,
+   "w": 292.2,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.name",
+   "page": 0,
+   "x": 157.0,
+   "y": 292.9,
+   "w": 299.9,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.houseNo",
+   "page": 0,
+   "x": 126.3,
+   "y": 313.7,
+   "w": 87.8,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.landmark",
+   "page": 0,
+   "x": 293.3,
+   "y": 313.7,
+   "w": 228.1,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.street",
+   "page": 0,
+   "x": 171.6,
+   "y": 334.7,
+   "w": 291.5,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.town",
+   "page": 0,
+   "x": 160.7,
+   "y": 355.7,
+   "w": 279.9,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declared.at",
+   "page": 0,
+   "x": 142.8,
+   "y": 623.6,
+   "w": 351.9,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "dated.day",
+   "page": 0,
+   "x": 136.1,
+   "y": 646.5,
+   "w": 87.8,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "dated.month",
+   "page": 0,
+   "x": 266.9,
+   "y": 646.5,
+   "w": 180.0,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "dated.year",
+   "page": 0,
+   "x": 454.2,
+   "y": 647.5,
+   "w": 31.0,
+   "h": 13.0,
+   "size": 10,
+   "clear": true
+  },
+  {
+   "type": "signature",
+   "key": "applicant.signature",
+   "page": 0,
+   "x": 73,
+   "y": 661.5,
+   "w": 140,
+   "h": 20
+  },
+  {
+   "type": "text",
+   "key": "applicant.name",
+   "page": 0,
+   "x": 222,
+   "y": 669.6,
+   "w": 265.0,
+   "h": 15.0,
+   "size": 10
+  }
+ ]
+}
+
+=== FILE: src/features/client/CompanyEditor.tsx ===
+import type { ClientDoc } from '../../domain/client';
+import { updateRegistration } from '../../db/clients';
+import { GHANA_REGIONS as REGIONS } from '../../schema/common';
+import { ATTESTATIONS, ENDINGS, MAX_SUBSCRIBERS, SECRETARY_QUALIFICATIONS } from '../../schema/registration';
+import { personLabel } from '../../schema/person';
+import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
+
+interface Sub { personId?: string; sharesToTake?: number; considerationCash?: number }
+
+/** Form 3 company-only details: name, directors, secretary, subscribers, auditor, shares. */
+export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+  const reg = doc.registration as Record<string, unknown> & { directorIds?: string[]; subscribers?: Sub[]; secretaryQualifications?: string[] };
+  const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
+  const err = (path: string) => issue(`registration.${path}`);
+  const t = (label: string, path: string, o: { numeric?: boolean; wide?: boolean; type?: 'number' | 'tel' | 'email' | 'date' } = {}) => (
+    <TextField label={label} value={getPath(reg, path)} type={o.type} wide={o.wide} error={err(path)} onSave={(v) => set(path, o.numeric ? num(v) : clean(v))} />
+  );
+  const personName = (id: string | undefined) => personLabel(doc.people.find((p) => p.id === id)) || '(unnamed)';
+  const PersonSelect = (p: { label: string; value?: string; onPick: (id: string | undefined) => void; error?: ReturnType<IssueFor> }) => (
+    <label className="fld">
+      <span>{p.label}</span>
+      <select value={p.value ?? ''} onChange={(e) => p.onPick(clean(e.target.value))}>
+        <option value="">Choose…</option>
+        {doc.people.map((x) => (<option key={x.id} value={x.id}>{personName(x.id)}</option>))}
+      </select>
+      {p.error && <em className="err">{p.error.message}</em>}
+    </label>
+  );
+
+  const dirs = reg.directorIds ?? [];
+  const setDir = (i: number, id: string | undefined) => {
+    const next = [0, 1].map((n) => (n === i ? id : dirs[n])).filter((x): x is string => !!x);
+    set('directorIds', next);
+  };
+  const subs: Sub[] = reg.subscribers ?? [];
+  const setSub = (i: number, patch: Sub) => {
+    const next = Array.from({ length: MAX_SUBSCRIBERS }, (_, n) => (n === i ? { ...subs[n], ...patch } : subs[n])).filter((s): s is Sub => !!s && !!s.personId);
+    set('subscribers', next);
+  };
+  const quals = reg.secretaryQualifications ?? [];
+
+  return (
+    <section className="card">
+      <h3>Company details (Form 3)</h3>
+      <div className="grid2">
+        {t('Company name*', 'companyName', { wide: true })}
+        <SelectField label="Ending with*" value={reg.ending} options={ENDINGS} onSave={(v) => set('ending', clean(v))} error={err('ending')} />
+        <SelectField label="Constitution*" value={reg.constitution} options={['standard', 'registered']} onSave={(v) => set('constitution', clean(v))} error={err('constitution')} />
+        {t('Presented by: name*', 'presentedBy.name')}
+        {t('Presented by: TIN', 'presentedBy.tin')}
+        <TextArea label="Nature of business / objects (optional)" value={reg.objects} onSave={(v) => set('objects', clean(v))} />
+        <SelectField label="Authentication" value={reg.attestation ?? 'directors'} options={ATTESTATIONS} blank="Two directors + secretary" onSave={(v) => set('attestation', clean(v))} />
+        {t('Signing place (26C "declared at")', 'signing.place')}
+        {t('Signing date (26A, 26B, 26C; blank = fill by hand)', 'signing.date', { type: 'date' })}
+      </div>
+
+      <h4>Directors* (two)</h4>
+      <div className="grid2">
+        {[0, 1].map((i) => (
+          <PersonSelect key={i} label={`Director ${i + 1}`} value={dirs[i]} onPick={(id) => setDir(i, id)} error={i === 0 ? err('directorIds') : undefined} />
+        ))}
+      </div>
+
+      <h4>Company secretary*</h4>
+      <div className="grid2">
+        <PersonSelect label="Secretary (individual)" value={reg.secretaryId as string | undefined} onPick={(id) => set('secretaryId', id)} error={err('secretaryId')} />
+      </div>
+      <div className="chips">
+        {SECRETARY_QUALIFICATIONS.map((q) => (
+          <CheckField key={q} label={q} checked={quals.includes(q)} onSave={(on) => set('secretaryQualifications', on ? [...quals, q] : quals.filter((x) => x !== q))} />
+        ))}
+      </div>
+      {err('secretaryQualifications') && <em className="err">{err('secretaryQualifications')!.message}</em>}
+
+      <h4>Subscribers* (up to {MAX_SUBSCRIBERS})</h4>
+      {Array.from({ length: MAX_SUBSCRIBERS }, (_, i) => (
+        <div className="grid3" key={i}>
+          <PersonSelect label={`Subscriber ${i + 1}`} value={subs[i]?.personId} onPick={(id) => setSub(i, { personId: id })} error={i === 0 ? err('subscribers') : undefined} />
+          <TextField label="Shares to take" type="number" value={subs[i]?.sharesToTake} onSave={(v) => subs[i]?.personId && setSub(i, { sharesToTake: num(v) })} />
+          <TextField label="Cash paid (GHS)" type="number" value={subs[i]?.considerationCash} onSave={(v) => subs[i]?.personId && setSub(i, { considerationCash: num(v) })} />
+        </div>
+      ))}
+
+      <h4>Shares and stated capital</h4>
+      <div className="grid2">
+        {t('Authorised equity shares*', 'shares.authorisedEquity', { numeric: true, type: 'number' })}
+        {t('Authorised preference shares', 'shares.authorisedPreference', { numeric: true, type: 'number' })}
+        {t('Stated capital (GHS)*', 'shares.statedCapital', { numeric: true, type: 'number' })}
+      </div>
+      <p className="meta">Issued shares and cash paid are totalled from the subscribers.</p>
+
+      <h4>Auditor*</h4>
+      <div className="grid2">
+        {t('Firm name*', 'auditor.firmName', { wide: true })}
+        {t('TIN', 'auditor.tin')}
+        {t('Ghana Card (individual auditor)', 'auditor.ghanaCard')}
+        {t('Mobile*', 'auditor.mobile', { type: 'tel' })}
+        {t('Office phone', 'auditor.officePhone', { type: 'tel' })}
+        {t('P.O. Box', 'auditor.poBox')}
+        {t('PMB / DTD', 'auditor.pmbDtd')}
+        {t('House / building / flat*', 'auditor.address.houseNo')}
+        {t('Street*', 'auditor.address.streetName')}
+        {t('City*', 'auditor.address.city')}
+        {t('District*', 'auditor.address.district')}
+        <SelectField label="Region*" value={getPath(reg, 'auditor.address.region')} options={REGIONS} onSave={(v) => set('auditor.address.region', clean(v))} error={err('auditor.address.region')} />
+        {t('Digital address*', 'auditor.address.digitalAddress')}
+      </div>
+    </section>
+  );
+}
+
+=== FILE: src/features/client/PrintPanel.tsx ===
+import { useEffect, useRef, useState } from 'react';
+import type { ClientDoc } from '../../domain/client';
+import { checkReadiness } from '../../domain/readiness';
+import { makeAlignmentSheet } from '../../engine/alignmentSheet';
+import type { FillWarning } from '../../engine/fillPdf';
+import { getSignatures } from '../../db/signatures';
+import { loadMapping, loadPdfBytes } from '../../engine/mappingStore';
+import { DEFAULT_PRINT, loadPrintSettings, savePrintSettings, type PrintSettings } from '../../engine/printSettings';
+import { formsFor } from '../../forms/registry';
+import { renderForm, signerIds } from '../../forms/render';
+
+function download(bytes: Uint8Array, name: string) {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function PrintPanel({ doc }: { doc: ClientDoc }) {
+  const available = formsFor(doc.kind);
+  const [formId, setFormId] = useState(available[0]?.id);
+  const form = available.find((f) => f.id === formId) ?? available[0];
+  const [settings, setSettings] = useState<PrintSettings>(DEFAULT_PRINT);
+  const [loaded, setLoaded] = useState(false);
+  const [url, setUrl] = useState<string>();
+  const [warnings, setWarnings] = useState<(FillWarning & { copy?: string })[]>([]);
+  const [copies, setCopies] = useState(1);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [withSignatures, setWithSignatures] = useState(true);
+  const [signedCount, setSignedCount] = useState<{ have: number; of: number }>();
+  const bytes = useRef<Uint8Array | undefined>(undefined);
+  const readiness = checkReadiness(doc);
+
+  useEffect(() => {
+    if (!form) return;
+    setLoaded(false);
+    setUrl(undefined);
+    setWarnings([]);
+    setSignedCount(undefined);
+    bytes.current = undefined;
+    void loadPrintSettings(form.id).then((s) => { setSettings(s); setLoaded(true); });
+  }, [form?.id]);
+
+  if (!form) return <section className="card"><h3>Print</h3><p className="meta">No forms for this registration.</p></section>;
+
+  const patch = (p: Partial<PrintSettings>) => {
+    const next = { ...settings, ...p };
+    setSettings(next);
+    void savePrintSettings(form.id, next);
+  };
+
+  async function generate() {
+    if (!form) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const [pdf, mapping] = await Promise.all([loadPdfBytes(form.pdfUrl), loadMapping(form)]);
+      const ids = withSignatures ? signerIds(form, doc) : [];
+      const signatures = ids.length ? await getSignatures(ids) : {};
+      const r = await renderForm(form, doc, pdf, mapping, { settings, signatures });
+      setSignedCount(r.signed);
+      setCopies(r.copies);
+      bytes.current = r.bytes;
+      setWarnings(r.warnings);
+      setUrl((old) => {
+        if (old) URL.revokeObjectURL(old);
+        return URL.createObjectURL(new Blob([r.bytes as BlobPart], { type: 'application/pdf' }));
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const safe = (doc.label || form.id).replace(/[^\w-]+/g, '_');
+  const num = (k: 'offsetX' | 'offsetY' | 'scale', label: string, step: number) => (
+    <label className="num">
+      {label}
+      <input type="number" step={step} value={settings[k]} onChange={(e) => patch({ [k]: Number(e.target.value) || (k === 'scale' ? 1 : 0) })} />
+    </label>
+  );
+
+  return (
+    <section className="card">
+      <h3>Fill & print</h3>
+      {available.length > 1 && (
+        <label className="num">Form
+          <select value={form.id} onChange={(e) => setFormId(e.target.value)}>
+            {available.map((f) => (<option key={f.id} value={f.id}>{f.title}</option>))}
+          </select>
+        </label>
+      )}
+      {available.length <= 1 && <p className="meta">{form.title}</p>}
+      {readiness.ready ? (
+        <p className="ok">Everything the form requires is filled in.</p>
+      ) : (
+        <details>
+          <summary className="bad">{readiness.errors.length} required item(s) missing: you can still print a draft</summary>
+          <ul className="issues">
+            {readiness.errors.map((i, n) => (
+              <li key={n}>{i.who ? `${i.who}: ` : ''}{i.path.replace(/^registration\./, '')} · {i.message}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {readiness.warnings.length > 0 && (
+        <ul className="issues warn">
+          {readiness.warnings.map((i, n) => (<li key={n}>{i.who ? `${i.who}: ` : ''}{i.message}</li>))}
+        </ul>
+      )}
+      <div className="row">
+        <label className="num">Paper
+          <select value={settings.paper} onChange={(e) => patch({ paper: e.target.value as PrintSettings['paper'] })}>
+            <option value="a4">A4 (fit)</option><option value="letter">Letter</option><option value="original">Original size</option>
+          </select>
+        </label>
+        <label className="num">Output
+          <select value={settings.mode} onChange={(e) => patch({ mode: e.target.value as PrintSettings['mode'] })}>
+            <option value="merged">Form + text</option><option value="overlay">Text only (pre-printed form)</option>
+          </select>
+        </label>
+        {num('offsetX', 'Shift right (pt)', 0.5)}
+        {num('offsetY', 'Shift down (pt)', 0.5)}
+        {num('scale', 'Scale', 0.005)}
+      </div>
+      <label className="chk">
+        <input type="checkbox" checked={withSignatures} onChange={(e) => setWithSignatures(e.target.checked)} />
+        Include saved signatures (leave off to sign every space by hand)
+      </label>
+      <div className="row">
+        <button disabled={busy || !loaded} onClick={generate}>{busy ? 'Working…' : 'Preview'}</button>
+        <button className="ghost" disabled={!bytes.current} onClick={() => bytes.current && download(bytes.current, `${safe}-${form.id}.pdf`)}>Download PDF</button>
+        <button className="ghost" onClick={async () => download(await makeAlignmentSheet(settings), 'alignment-sheet.pdf')}>Alignment sheet</button>
+      </div>
+      <p className="meta">Print the alignment sheet at 100% / "actual size" first, hold it over a printed form against a light, and use the shift boxes until it lines up.</p>
+      {copies > 1 && <p className="meta">{copies} copies in this PDF, one per person, in order.</p>}
+      {signedCount && withSignatures && (
+        <p className="meta">{signedCount.have} of {signedCount.of} signature spaces filled from saved signatures; the rest stay blank for a pen.</p>
+      )}
+      {error && <p className="bad">{error}</p>}
+      {warnings.length > 0 && (
+        <ul className="issues warn">{warnings.map((w, n) => (<li key={n}>{w.copy ? `${w.copy} · ` : ''}{w.key}: {w.message}</li>))}</ul>
+      )}
+      {url && <iframe className="preview" title="Preview" src={url} />}
+    </section>
+  );
+}
+
+=== FILE: src/forms/consent.test.ts ===
+import { readFileSync } from 'node:fs';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { validateMapping, type Mapping } from '../engine/mapping';
+import { DEFAULT_PRINT } from '../engine/printSettings';
+import { sampleCompanyClient } from './sample';
+import { form26a } from './form26a';
+import { form26b } from './form26b';
+import { form26c } from './form26c';
+import { buildForm26cCopies } from './form26c/values';
+import { renderForm, signerIds } from './render';
+import { formCopies, type FormDef } from './types';
+import { formsFor } from './registry';
+
+const load = (f: FormDef) => {
+  const pdf = new Uint8Array(readFileSync(`public/forms/${f.pdfUrl.split('/').pop()}`));
+  const r = validateMapping(JSON.parse(readFileSync(`public/forms/${f.mappingUrl.split('/').pop()}`, 'utf8')));
+  if (!r.mapping) throw new Error(r.issues.join('; '));
+  return { pdf, mapping: r.mapping as Mapping };
+};
+
+describe.each([form26a, form26b, form26c])('$id mapping', (f) => {
+  const { mapping } = load(f);
+  it('maps exactly the catalogue keys', () => {
+    const keys = mapping.fields.map((m) => m.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.sort()).toEqual(f.keys.map((k) => k.key).sort());
+  });
+  it('only produces mapped keys', () => {
+    const keys = new Set(mapping.fields.map((m) => m.key));
+    for (const c of formCopies(f, sampleCompanyClient())) {
+      expect(Object.keys(c.values).filter((k) => !keys.has(k))).toEqual([]);
+    }
+  });
+});
+
+describe('director and secretary forms', () => {
+  const doc = sampleCompanyClient();
+  it('print one copy per director, one for the secretary', () => {
+    expect(formCopies(form26a, doc).map((c) => c.values['person.name'])).toEqual(['KOFI ASANTE MENSAH', 'AMA SERWAA BOATENG']);
+    expect(formCopies(form26c, doc)).toHaveLength(2);
+    expect(formCopies(form26b, doc)).toHaveLength(1);
+    expect(formCopies(form26a, doc).map((c) => c.signers['person.signature'])).toEqual(['p1', 'p2']);
+  });
+  it('puts the full company name, address and contact on the forms', () => {
+    const v = formCopies(form26a, doc)[0]!.values;
+    expect(v['company.name']).toBe('FRESH FOODS GHANA LTD');
+    expect(v['person.residence']).toContain('LIBERATION ROAD');
+    expect(v['person.residence']).toContain('(WS-021-3345)');
+    expect(v['person.contact']).toBe('0244123456');
+    expect(v.date).toBe('01/12/2026');
+  });
+  it('fills the secretary qualification and mobile', () => {
+    const v = formCopies(form26b, doc)[0]!.values;
+    expect(v['person.qualification']).toBe('TERTIARY LEVEL QUALIFICATION');
+    expect(v['person.mobile']).toBe('0201234567');
+  });
+  it('26C: date parts from the signing date, year defaults to this year', () => {
+    const v = formCopies(form26c, doc)[1]!.values;
+    expect(v['dated.day']).toBe('1');
+    expect(v['dated.month']).toBe('DECEMBER');
+    expect(v['dated.year']).toBe('2026');
+    expect(v['declared.at']).toBe('TAKORADI');
+    const noDate = structuredClone(doc);
+    delete (noDate.registration as { signing?: unknown }).signing;
+    const w = buildForm26cCopies(noDate, new Date('2027-03-04'))[0]!.values;
+    expect(w['dated.year']).toBe('2027');
+    expect(w['dated.day']).toBe('');
+  });
+  it('lists the people whose signatures are used', () => {
+    expect(signerIds(form26a, doc).sort()).toEqual(['p1', 'p2']);
+  });
+  it('lists these forms for companies, not sole proprietors', () => {
+    expect(formsFor('company').map((f) => f.id)).toEqual(expect.arrayContaining(['form-3', 'form-26a', 'form-26b', 'form-26c']));
+    expect(formsFor('sole').map((f) => f.id)).not.toContain('form-26a');
+  });
+});
+
+describe('renderForm', () => {
+  it('joins the copies into one PDF with a page per director', async () => {
+    const doc = sampleCompanyClient();
+    for (const [f, pages] of [[form26a, 2], [form26b, 1], [form26c, 2]] as const) {
+      const { pdf, mapping } = load(f);
+      const r = await renderForm(f, doc, pdf, mapping, { settings: DEFAULT_PRINT });
+      expect((await PDFDocument.load(r.bytes)).getPageCount()).toBe(pages);
+      expect(r.copies).toBe(pages === 1 ? 1 : 2);
+      expect(r.warnings).toEqual([]);
+      expect(r.signed.of).toBe(pages === 1 ? 1 : 2);
+    }
+  });
+  it('counts signature spaces filled', async () => {
+    const { pdf, mapping } = load(form26a);
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+    const r = await renderForm(form26a, sampleCompanyClient(), pdf, mapping, { settings: DEFAULT_PRINT, signatures: { p1: png } });
+    expect(r.signed).toEqual({ have: 1, of: 2 });
+  });
+});
+

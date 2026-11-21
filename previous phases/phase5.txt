@@ -1,0 +1,1935 @@
+=== FILE: src/domain/readiness.ts ===
+import type { z, ZodError } from 'zod';
+import { ageOn, isRealDate } from '../lib/format';
+import type { DeepPartial } from '../lib/types';
+import { addressSchema } from '../schema/address';
+import { personLabel, personSchema } from '../schema/person';
+import { registrationSchema } from '../schema/registration';
+import type { companySchema, soleProprietorshipSchema } from '../schema/registration';
+import type { ClientDoc, PersonDraft } from './client';
+
+export interface Issue {
+  /** Dotted path, e.g. "people[0].residential.city" or "registration.businessName". */
+  path: string;
+  message: string;
+  /** Human label for the owner of the problem, e.g. "Director 1: Ama Mensah". */
+  who?: string;
+}
+
+export interface Readiness {
+  ready: boolean;
+  errors: Issue[];
+  warnings: Issue[];
+}
+
+type AnyRegistrationDraft = DeepPartial<z.input<typeof soleProprietorshipSchema>> &
+  DeepPartial<z.input<typeof companySchema>>;
+
+const friendly = (m: string) => (m.startsWith('Invalid input') ? 'Required' : m);
+
+function fromZod(prefix: string, err: ZodError, who?: string): Issue[] {
+  return err.issues.map((i) => ({
+    path: [prefix, ...i.path.map(String)].join('.').replace(/\.(\d+)(?=\.|$)/g, '[$1]'),
+    message: friendly(i.message),
+    ...(who ? { who } : {}),
+  }));
+}
+
+/** Everything referenced by the registration, with the role label(s) each person plays. */
+function collectRoles(doc: ClientDoc, reg: AnyRegistrationDraft): Map<string, string[]> {
+  const roles = new Map<string, string[]>();
+  const add = (id: string | undefined, role: string) => {
+    if (!id) return;
+    roles.set(id, [...(roles.get(id) ?? []), role]);
+  };
+  if (doc.kind === 'sole') {
+    add(reg.proprietorId, 'Proprietor');
+  } else {
+    (reg.directorIds ?? []).forEach((id, i) => add(id, `Director ${i + 1}`));
+    add(reg.secretaryId, 'Secretary');
+    (reg.subscribers ?? []).forEach((s, i) => add(s?.personId, `Subscriber ${i + 1}`));
+  }
+  return roles;
+}
+
+/**
+ * Strict check of a client draft: is every field the forms mark mandatory present and valid?
+ * Errors block printing; warnings are things worth a second look.
+ */
+export function checkReadiness(doc: ClientDoc): Readiness {
+  const errors: Issue[] = [];
+  const warnings: Issue[] = [];
+  const reg = doc.registration as AnyRegistrationDraft;
+  const byId = new Map<string, PersonDraft>(doc.people.map((p) => [p.id, p]));
+  const roles = collectRoles(doc, reg);
+
+  // 1. Registration fields
+  const parsed = registrationSchema.safeParse({ ...doc.registration, kind: doc.kind });
+  if (!parsed.success) errors.push(...fromZod('registration', parsed.error));
+
+  // 2. Every referenced person exists and is complete
+  const adultRoles = (r: string[]) => r.some((x) => /^(Proprietor|Director|Subscriber)/.test(x));
+  for (const [id, roleList] of roles) {
+    const person = byId.get(id);
+    const who = `${roleList.join(' + ')}${person ? `: ${personLabel(person)}` : ''}`;
+    if (!person) {
+      errors.push({ path: 'registration', message: 'References a person who no longer exists', who });
+      continue;
+    }
+    const idx = doc.people.findIndex((p) => p.id === id);
+    const res = personSchema.safeParse(person);
+    if (!res.success) errors.push(...fromZod(`people[${idx}]`, res.error, who));
+
+    if (person.dob && isRealDate(person.dob) && adultRoles(roleList) && ageOn(person.dob) < 18) {
+      errors.push({ path: `people[${idx}].dob`, message: 'Must be 18 or older', who });
+    }
+    if (!person.tin) {
+      warnings.push({
+        path: `people[${idx}].tin`,
+        message: 'No TIN: a GRA TIN form must be filled and attached',
+        who,
+      });
+      if (!person.mothersFullName) {
+        warnings.push({
+          path: `people[${idx}].mothersFullName`,
+          message: "Mother's full name is needed for the TIN form",
+          who,
+        });
+      }
+    }
+  }
+
+  // 3. Cross-field rules
+  if (reg.principalSameAsRegistered === false && !reg.principalPlace) {
+    errors.push({ path: 'registration.principalPlace', message: 'Required when different from the registered office' });
+  }
+  if (reg.sectors?.includes('Others') && !reg.otherSector) {
+    errors.push({ path: 'registration.otherSector', message: 'Specify the sector for "Others"' });
+  }
+  if ((reg.isicCodes?.length ?? 0) === 0 && !reg.activityDescription) {
+    errors.push({
+      path: 'registration.isicCodes',
+      message: 'Give at least one ISIC code, or describe the business activities',
+    });
+  }
+  if (doc.kind === 'sole' && reg.ownership === 'Owner Occupied' && reg.partRented && !reg.landlordName) {
+    errors.push({ path: 'registration.landlordName', message: 'Landlord details needed when part of the premises is rented' });
+  }
+
+  if (doc.kind === 'company') {
+    const dirs = reg.directorIds ?? [];
+    if (new Set(dirs).size !== dirs.length) {
+      errors.push({ path: 'registration.directorIds', message: 'The same person is listed as director twice' });
+    }
+    const subs = reg.subscribers ?? [];
+    const totalShares = subs.reduce((n, s) => n + (s?.sharesToTake ?? 0), 0);
+    const totalCash = subs.reduce((n, s) => n + (s?.considerationCash ?? 0), 0);
+    const authorised = reg.shares?.authorisedEquity;
+    const capital = reg.shares?.statedCapital;
+    if (authorised !== undefined && totalShares > authorised) {
+      errors.push({
+        path: 'registration.subscribers',
+        message: `Subscribers take ${totalShares} shares but only ${authorised} are authorised`,
+      });
+    }
+    if (capital !== undefined && totalCash > capital) {
+      errors.push({
+        path: 'registration.subscribers',
+        message: `Cash consideration (${totalCash}) exceeds stated capital (${capital})`,
+      });
+    }
+    dirs.forEach((id, n) => {
+      const person = byId.get(id);
+      if (!person) return;
+      const idx = doc.people.findIndex((p) => p.id === id);
+      const who = `Director ${n + 1}: ${personLabel(person)}`;
+      const occ = addressSchema.safeParse(person.occupationalAddress);
+      if (!occ.success) errors.push(...fromZod(`people[${idx}].occupationalAddress`, occ.error, who));
+      if (!person.otherDirectorships) {
+        errors.push({ path: `people[${idx}].otherDirectorships`, message: 'Required (write NONE if there are none)', who });
+      }
+    });
+    warnings.push({
+      path: 'registration.directorIds',
+      message: 'Confirm at least one director is resident in Ghana (Act 992)',
+    });
+  }
+
+  // 4. People added but not used
+  doc.people.forEach((p, i) => {
+    if (!roles.has(p.id)) {
+      warnings.push({
+        path: `people[${i}]`,
+        message: 'Not assigned to any role, so not on any form',
+        who: personLabel(p) || `Person ${i + 1}`,
+      });
+    }
+  });
+
+  return { ready: errors.length === 0, errors, warnings };
+}
+
+=== FILE: src/schema/person.ts ===
+import { z } from 'zod';
+import {
+  GENDERS,
+  TITLES,
+  digitalAddress,
+  email,
+  ghanaCard,
+  isoDate,
+  optional,
+  optionalText,
+  phone,
+  text,
+  tin,
+} from './common';
+import { addressSchema } from './address';
+
+/**
+ * One natural person. Entered once, then referenced by role (proprietor, director,
+ * secretary, subscriber) from the registration, so nobody is typed twice.
+ */
+export const personSchema = z.object({
+  id: z.string().min(1),
+  title: z.enum(TITLES, { error: 'Choose a title' }),
+  firstName: text,
+  middleName: optionalText,
+  lastName: text,
+  formerName: optionalText,
+  gender: z.enum(GENDERS, { error: 'Choose a gender' }),
+  /** ISO date YYYY-MM-DD */
+  dob: isoDate,
+  placeOfBirth: text,
+  nationality: text,
+  occupation: text,
+  ghanaCard,
+  /** Empty means "Without TIN": a GRA TIN form must be filled. */
+  tin: optional(tin),
+  mobile1: phone,
+  mobile2: optional(phone),
+  email,
+  /** Needed for the GRA TIN form, not for Form A or Form 3. */
+  mothersFullName: optionalText,
+  residential: addressSchema,
+  /** "Box Number" from the client template; used when building the postal address. */
+  boxNumber: optionalText,
+  /** "Digital Address (Business)" from the client template; copied to the registered office on import. */
+  businessDigitalAddress: optional(digitalAddress),
+  /** Directors only (Form 3): "Occupational Address", the current workplace. */
+  occupationalAddress: addressSchema.optional(),
+  /** Directors only: "Particulars of other Directorships" (write NONE if there are none). */
+  otherDirectorships: optionalText,
+  /** Directors only: statutory declarations i-iii. Unset counts as "No". */
+  declarations: z
+    .object({ insolvent: z.boolean().optional(), fraud: z.boolean().optional(), promotion: z.boolean().optional() })
+    .optional(),
+});
+
+export type Person = z.output<typeof personSchema>;
+export type PersonInput = z.input<typeof personSchema>;
+
+export function personLabel(p: { firstName?: string; middleName?: string; lastName?: string } | undefined): string {
+  if (!p) return '';
+  return [p.firstName, p.middleName, p.lastName].filter(Boolean).join(' ');
+}
+
+=== FILE: src/schema/registration.ts ===
+import { z } from 'zod';
+import { addressSchema } from './address';
+import { count, ghanaCard, isoDate, money, optional, optionalText, phone, text, tin } from './common';
+import { businessCommonShape } from './business';
+
+/** Limits for now; more than this needs the ORC's supplementary sheets (not generated yet). */
+export const MAX_DIRECTORS = 2;
+export const MAX_SUBSCRIBERS = 2;
+
+export const ENDINGS = ['LTD', 'LIMITED COMPANY'] as const;
+export const ATTESTATIONS = ['directors', 'stamp'] as const;
+/** The seven tick-boxes under "Professional qualification" in section L of Form 3. */
+export const SECRETARY_QUALIFICATIONS = [
+  'Tertiary level qualification',
+  'Company Secretary Trainee',
+  'Barrister or Solicitor in the Republic',
+  'Institute of Chartered Accountants',
+  'Under the supervision of a qualified Company Secretary',
+  'Institute of Chartered Secretaries and Administrators',
+  'Academic qualification / professional body member',
+] as const;
+
+export const OWNERSHIP = ['Owner Occupied', 'Rented', 'Free Use'] as const;
+
+/** Form A: Registration of Business Name, Sole Proprietorship. */
+export const soleProprietorshipSchema = z.object({
+  kind: z.literal('sole'),
+  businessName: text,
+  /** "Date of Commencement" */
+  commencementDate: isoDate,
+  proprietorId: z.string({ error: 'Choose the proprietor' }).min(1, 'Choose the proprietor'),
+  ownership: z.enum(OWNERSHIP, { error: 'Choose ownership of premises' }),
+  /** Only asked when ownership is "Owner Occupied". */
+  partRented: z.boolean().optional(),
+  landlordName: optionalText,
+  ...businessCommonShape,
+});
+
+/** Form 3: Application to register a company with shares. */
+export const companySchema = z.object({
+  kind: z.literal('company'),
+  companyType: z.literal('shares'),
+  companyName: text,
+  /** The "Ending With" tick-box. */
+  ending: z.enum(ENDINGS, { error: 'Choose LTD or LIMITED COMPANY' }),
+  /** "Nature of Business of the Company" (objects). Optional for ordinary companies. */
+  objects: optionalText,
+  /** Who authenticates: two directors + secretary signatures (no stamp), or a company stamp with director + secretary. */
+  attestation: z.enum(ATTESTATIONS).optional(),
+  secretaryQualifications: z
+    .array(z.enum(SECRETARY_QUALIFICATIONS), { error: 'Tick the secretary qualification(s)' })
+    .min(1, 'Tick the secretary qualification(s)'),
+  constitution: z.enum(['standard', 'registered'], { error: 'Choose a constitution' }),
+  /** "Presented By": name and TIN of whoever submits to the Registrar (you, usually). */
+  presentedBy: z.object({ name: text, tin: optional(tin) }, { error: 'Required' }),
+  directorIds: z
+    .array(z.string().min(1))
+    .min(2, 'A company needs at least two directors')
+    .max(MAX_DIRECTORS, `At most ${MAX_DIRECTORS} directors supported for now`),
+  secretaryId: z.string({ error: 'Choose the company secretary' }).min(1, 'Choose the company secretary'),
+  subscribers: z
+    .array(
+      z.object({
+        personId: z.string().min(1),
+        sharesToTake: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+        considerationCash: money,
+      }),
+    )
+    .min(1, 'At least one subscriber')
+    .max(MAX_SUBSCRIBERS, `At most ${MAX_SUBSCRIBERS} subscribers supported for now`),
+  auditor: z.object(
+    {
+      firmName: text,
+      tin: optional(tin),
+      ghanaCard: optional(ghanaCard),
+      poBox: optionalText,
+      pmbDtd: optionalText,
+      officePhone: optional(phone),
+      mobile: phone,
+      address: addressSchema,
+    },
+    { error: 'Required' },
+  ),
+  shares: z.object(
+    {
+      authorisedEquity: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+      authorisedPreference: count.optional(),
+      /** GHS */
+      statedCapital: money,
+    },
+    { error: 'Required' },
+  ),
+  ...businessCommonShape,
+});
+
+export const registrationSchema = z.discriminatedUnion('kind', [soleProprietorshipSchema, companySchema]);
+
+export type SoleProprietorship = z.output<typeof soleProprietorshipSchema>;
+export type Company = z.output<typeof companySchema>;
+export type Registration = z.output<typeof registrationSchema>;
+export type RegistrationInput = z.input<typeof registrationSchema>;
+export type RegistrationKind = Registration['kind'];
+
+=== FILE: src/forms/form3/index.ts ===
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_3_KEYS } from './keys';
+import { buildForm3Values } from './values';
+
+export const form3: FormDef = {
+  id: 'form-3',
+  title: 'Form 3: Company with shares',
+  kind: 'company',
+  pdfUrl: formUrl('form-3.pdf'),
+  mappingUrl: formUrl('form-3.mapping.json'),
+  keys: FORM_3_KEYS,
+  buildValues: buildForm3Values,
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/form3/keys.ts ===
+import type { KeyDef } from '../types';
+
+/** Generated from the Form 3 mapping geometry. Every value Form 3 can take. */
+export const FORM_3_KEYS: KeyDef[] = [
+  { key: "constitution.registered", label: "Registered constitution", type: 'check', section: 'A', page: 0 },
+  { key: "constitution.standard", label: "Standard constitution", type: 'check', section: 'A', page: 0 },
+  { key: "company.name", label: "Company name", type: 'grid', section: 'A', page: 0, cols: 19, rows: 8 },
+  { key: "ending.ltd", label: "Ending: LTD", type: 'check', section: 'A', page: 0 },
+  { key: "ending.limitedCompany", label: "Ending: LIMITED COMPANY", type: 'check', section: 'A', page: 0 },
+  { key: "presentedBy.name", label: "Presented by: name", type: 'grid', section: 'A', page: 0, cols: 19, rows: 2 },
+  { key: "presentedBy.tin", label: "Presented by: TIN", type: 'grid', section: 'A', page: 0, cols: 13 },
+  { key: "sector.Legal", label: "Sector: Legal", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Utilities", label: "Sector: Utilities", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Tourism", label: "Sector: Tourism", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Insurance", label: "Sector: Insurance", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Agriculture", label: "Sector: Agriculture", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Oil and Gas", label: "Sector: Oil and Gas", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Construction", label: "Sector: Construction", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Telecom/ICT", label: "Sector: Telecom/ICT", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Estate/Housing", label: "Sector: Estate/Housing", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Education", label: "Sector: Education", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Quarry / Mining", label: "Sector: Quarry / Mining", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Entertainment", label: "Sector: Entertainment", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Food Industry", label: "Sector: Food Industry", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Manufacturing", label: "Sector: Manufacturing", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Pharmaceutical", label: "Sector: Pharmaceutical", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Security", label: "Sector: Security", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Media", label: "Sector: Media", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Shipping & Port", label: "Sector: Shipping & Port", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Hospitality", label: "Sector: Hospitality", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Health Care", label: "Sector: Health Care", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Securities/Brokers", label: "Sector: Securities/Brokers", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Commerce/ Trading", label: "Sector: Commerce/ Trading", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Banking and Finance", label: "Sector: Banking and Finance", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Sanitation", label: "Sector: Sanitation", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Transport/Aerospace", label: "Sector: Transport/Aerospace", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Estate/Housing", label: "Sector: Estate/Housing", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Fashion/Beautification", label: "Sector: Fashion/Beautification", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Refinery of Minerals", label: "Sector: Refinery of Minerals", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Others", label: "Sector: Others", type: 'check', section: 'B', page: 0 },
+  { key: "sector.otherText", label: "Sector: \"Others\" description", type: 'paragraph', section: 'B', page: 0, lines: 3 },
+  { key: "isic.1", label: "ISIC code 1", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "isic.2", label: "ISIC code 2", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "isic.3", label: "ISIC code 3", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "isic.4", label: "ISIC code 4", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "business.activityDescription", label: "Business activities (if no ISIC code)", type: 'paragraph', section: 'C', page: 0, lines: 3 },
+  { key: "business.objects", label: "Nature of business / objects", type: 'paragraph', section: 'D', page: 0, lines: 6 },
+  { key: "office.digitalAddress", label: "Registered office: Digital address", type: 'grid', section: 'E', page: 1, cols: 10 },
+  { key: "office.houseNo", label: "Registered office: House / building / flat", type: 'grid', section: 'E', page: 1, cols: 17, rows: 3 },
+  { key: "office.street", label: "Registered office: Street name", type: 'grid', section: 'E', page: 1, cols: 17, rows: 2 },
+  { key: "office.city", label: "Registered office: City", type: 'grid', section: 'E', page: 1, cols: 17 },
+  { key: "office.district", label: "Registered office: District", type: 'grid', section: 'E', page: 1, cols: 17 },
+  { key: "office.region", label: "Registered office: Region", type: 'grid', section: 'E', page: 1, cols: 17 },
+  { key: "principal.same", label: "Principal place: same as registered office", type: 'check', section: 'F', page: 1 },
+  { key: "principal.digitalAddress", label: "Principal place: Digital address", type: 'grid', section: 'F', page: 1, cols: 10 },
+  { key: "principal.houseNo", label: "Principal place: House / building / flat", type: 'grid', section: 'F', page: 1, cols: 17, rows: 3 },
+  { key: "principal.street", label: "Principal place: Street name", type: 'grid', section: 'F', page: 1, cols: 17, rows: 2 },
+  { key: "principal.city", label: "Principal place: City", type: 'grid', section: 'F', page: 1, cols: 17 },
+  { key: "principal.district", label: "Principal place: District", type: 'grid', section: 'F', page: 1, cols: 17 },
+  { key: "principal.region", label: "Principal place: Region", type: 'grid', section: 'F', page: 1, cols: 17 },
+  { key: "postal.careOf", label: "Postal: C/O", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "postal.type.poBox", label: "Postal type: P O BOX", type: 'check', section: 'H', page: 1 },
+  { key: "postal.type.pmb", label: "Postal type: PMB", type: 'check', section: 'H', page: 1 },
+  { key: "postal.type.dtd", label: "Postal type: DTD", type: 'check', section: 'H', page: 1 },
+  { key: "postal.number", label: "Postal: Number", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "postal.town", label: "Postal: Town", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "postal.region", label: "Postal: Region", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "contact.phone1", label: "Contact: phone1", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.phone2", label: "Contact: phone2", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.mobile1", label: "Contact: mobile1", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.mobile2", label: "Contact: mobile2", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.fax", label: "Contact: fax", type: 'grid', section: 'I', page: 2, cols: 17 },
+  { key: "contact.email", label: "Contact: email", type: 'grid', section: 'I', page: 2, cols: 17 },
+  { key: "contact.website", label: "Contact: website", type: 'grid', section: 'I', page: 2, cols: 17 },
+  { key: "director1.decl.insolvent.yes", label: "Director 1: declaration insolvent YES", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.insolvent.no", label: "Director 1: declaration insolvent NO", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.fraud.yes", label: "Director 1: declaration fraud YES", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.fraud.no", label: "Director 1: declaration fraud NO", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.promotion.yes", label: "Director 1: declaration promotion YES", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.promotion.no", label: "Director 1: declaration promotion NO", type: 'check', section: 'J', page: 2 },
+  { key: "director1.statDecl", label: "Director 1: statutory declaration attached", type: 'check', section: 'J', page: 2 },
+  { key: "director1.consent", label: "Director 1: consent letter attached", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.mr", label: "Director 1: title MR", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.mrs", label: "Director 1: title MRS", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.miss", label: "Director 1: title MISS", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.ms", label: "Director 1: title MS", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.dr", label: "Director 1: title DR", type: 'check', section: 'J', page: 2 },
+  { key: "director1.firstName", label: "Director 1: First name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.middleName", label: "Director 1: Middle name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.lastName", label: "Director 1: Last name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.formerName", label: "Director 1: Former name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.gender.male", label: "Director 1: Male", type: 'check', section: 'J', page: 2 },
+  { key: "director1.gender.female", label: "Director 1: Female", type: 'check', section: 'J', page: 2 },
+  { key: "director1.dob", label: "Director 1: Date of birth", type: 'grid', section: 'J', page: 2, cols: 8 },
+  { key: "director1.placeOfBirth", label: "Director 1: Place of birth", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.nationality", label: "Director 1: Nationality", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occupation", label: "Director 1: Occupation", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.mobile1", label: "Director 1: Mobile 1", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.mobile2", label: "Director 1: Mobile 2", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.fax", label: "Director 1: Fax", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.email", label: "Director 1: Email", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.tin", label: "Director 1: TIN", type: 'grid', section: 'J', page: 2, cols: 13 },
+  { key: "director1.ghanaCard", label: "Director 1: Ghana Card", type: 'grid', section: 'J', page: 2, cols: 11 },
+  { key: "director1.res.digitalAddress", label: "Director 1 residential: Digital address", type: 'grid', section: 'J', page: 2, cols: 9 },
+  { key: "director1.res.houseNo", label: "Director 1 residential: House / building / flat", type: 'grid', section: 'J', page: 2, cols: 17, rows: 3 },
+  { key: "director1.res.street", label: "Director 1 residential: Street name", type: 'grid', section: 'J', page: 2, cols: 17, rows: 2 },
+  { key: "director1.res.city", label: "Director 1 residential: City", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.res.district", label: "Director 1 residential: District", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.res.region", label: "Director 1 residential: Region", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.res.country", label: "Director 1 residential: Country", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occ.digitalAddress", label: "Director 1 occupational: Digital address", type: 'grid', section: 'J', page: 2, cols: 9 },
+  { key: "director1.occ.houseNo", label: "Director 1 occupational: House / building / flat", type: 'grid', section: 'J', page: 2, cols: 17, rows: 2 },
+  { key: "director1.occ.street", label: "Director 1 occupational: Street name", type: 'grid', section: 'J', page: 2, cols: 17, rows: 2 },
+  { key: "director1.occ.city", label: "Director 1 occupational: City", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occ.district", label: "Director 1 occupational: District", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occ.region", label: "Director 1 occupational: Region", type: 'grid', section: 'J', page: 3, cols: 17 },
+  { key: "director1.occ.country", label: "Director 1 occupational: Country", type: 'grid', section: 'J', page: 3, cols: 17 },
+  { key: "director1.otherDirectorships", label: "Director 1: other directorships", type: 'grid', section: 'J', page: 3, cols: 17, rows: 5 },
+  { key: "director2.decl.insolvent.yes", label: "Director 2: declaration insolvent YES", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.insolvent.no", label: "Director 2: declaration insolvent NO", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.fraud.yes", label: "Director 2: declaration fraud YES", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.fraud.no", label: "Director 2: declaration fraud NO", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.promotion.yes", label: "Director 2: declaration promotion YES", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.promotion.no", label: "Director 2: declaration promotion NO", type: 'check', section: 'K', page: 3 },
+  { key: "director2.statDecl", label: "Director 2: statutory declaration attached", type: 'check', section: 'K', page: 3 },
+  { key: "director2.consent", label: "Director 2: consent letter attached", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.mr", label: "Director 2: title MR", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.mrs", label: "Director 2: title MRS", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.miss", label: "Director 2: title MISS", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.ms", label: "Director 2: title MS", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.dr", label: "Director 2: title DR", type: 'check', section: 'K', page: 3 },
+  { key: "director2.firstName", label: "Director 2: First name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.middleName", label: "Director 2: Middle name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.lastName", label: "Director 2: Last name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.formerName", label: "Director 2: Former name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.gender.male", label: "Director 2: Male", type: 'check', section: 'K', page: 3 },
+  { key: "director2.gender.female", label: "Director 2: Female", type: 'check', section: 'K', page: 3 },
+  { key: "director2.dob", label: "Director 2: Date of birth", type: 'grid', section: 'K', page: 3, cols: 8 },
+  { key: "director2.placeOfBirth", label: "Director 2: Place of birth", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.nationality", label: "Director 2: Nationality", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.occupation", label: "Director 2: Occupation", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.mobile1", label: "Director 2: Mobile 1", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.mobile2", label: "Director 2: Mobile 2", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.fax", label: "Director 2: Fax", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.email", label: "Director 2: Email", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.tin", label: "Director 2: TIN", type: 'grid', section: 'K', page: 3, cols: 13 },
+  { key: "director2.ghanaCard", label: "Director 2: Ghana Card", type: 'grid', section: 'K', page: 3, cols: 11 },
+  { key: "director2.res.digitalAddress", label: "Director 2 residential: Digital address", type: 'grid', section: 'K', page: 3, cols: 9 },
+  { key: "director2.res.houseNo", label: "Director 2 residential: House / building / flat", type: 'grid', section: 'K', page: 3, cols: 17, rows: 2 },
+  { key: "director2.res.street", label: "Director 2 residential: Street name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.city", label: "Director 2 residential: City", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.district", label: "Director 2 residential: District", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.region", label: "Director 2 residential: Region", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.country", label: "Director 2 residential: Country", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.occ.digitalAddress", label: "Director 2 occupational: Digital address", type: 'grid', section: 'K', page: 3, cols: 9 },
+  { key: "director2.occ.houseNo", label: "Director 2 occupational: House / building / flat", type: 'grid', section: 'K', page: 4, cols: 17, rows: 2 },
+  { key: "director2.occ.street", label: "Director 2 occupational: Street name", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.city", label: "Director 2 occupational: City", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.district", label: "Director 2 occupational: District", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.region", label: "Director 2 occupational: Region", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.country", label: "Director 2 occupational: Country", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.otherDirectorships", label: "Director 2: other directorships", type: 'grid', section: 'K', page: 4, cols: 17, rows: 4 },
+  { key: "secretary.qual.0", label: "Secretary qualification: Tertiary level qualification", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.1", label: "Secretary qualification: Company Secretary Trainee", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.2", label: "Secretary qualification: Barrister or Solicitor in the Republic", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.3", label: "Secretary qualification: Institute of Chartered Accountants", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.4", label: "Secretary qualification: Under the supervision of a qualified Company Secretary", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.5", label: "Secretary qualification: Institute of Chartered Secretaries and Administrators", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.6", label: "Secretary qualification: Academic qualification / professional body member", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.consent", label: "Secretary: consent letter attached", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.mr", label: "Secretary: title MR", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.mrs", label: "Secretary: title MRS", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.miss", label: "Secretary: title MISS", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.ms", label: "Secretary: title MS", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.dr", label: "Secretary: title DR", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.firstName", label: "Secretary: First name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.middleName", label: "Secretary: Middle name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.lastName", label: "Secretary: Last name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.formerName", label: "Secretary: Former name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.tin", label: "Secretary: TIN", type: 'grid', section: 'L', page: 4, cols: 13 },
+  { key: "secretary.ghanaCard", label: "Secretary: Ghana Card", type: 'grid', section: 'L', page: 4, cols: 11 },
+  { key: "secretary.gender.male", label: "Secretary: Male", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.gender.female", label: "Secretary: Female", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.dob", label: "Secretary: Date of birth", type: 'grid', section: 'L', page: 4, cols: 8 },
+  { key: "secretary.placeOfBirth", label: "Secretary: Place of birth", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.nationality", label: "Secretary: Nationality", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.occupation", label: "Secretary: Occupation", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.mobile1", label: "Secretary: Mobile 1", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.mobile2", label: "Secretary: Mobile 2", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.fax", label: "Secretary: Fax", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.email", label: "Secretary: Email", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.digitalAddress", label: "Secretary residential: Digital address", type: 'grid', section: 'L', page: 4, cols: 9 },
+  { key: "secretary.res.houseNo", label: "Secretary residential: House / building / flat", type: 'grid', section: 'L', page: 4, cols: 17, rows: 2 },
+  { key: "secretary.res.street", label: "Secretary residential: Street name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.city", label: "Secretary residential: City", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.district", label: "Secretary residential: District", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.region", label: "Secretary residential: Region", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.country", label: "Secretary residential: Country", type: 'grid', section: 'L', page: 5, cols: 17 },
+  { key: "secretary.email2", label: "Secretary: Email (repeat)", type: 'grid', section: 'L', page: 5, cols: 17 },
+  { key: "attest.stamp.director.tin", label: "Attested (stamp): Director: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.stamp.director.ghanaCard", label: "Attested (stamp): Director: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.stamp.director.name", label: "Attested (stamp): Director: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.stamp.secretary.tin", label: "Attested (stamp): Secretary: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.stamp.secretary.ghanaCard", label: "Attested (stamp): Secretary: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.stamp.secretary.name", label: "Attested (stamp): Secretary: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.alt.director1.tin", label: "Attested (alternative): Director 1: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.alt.director1.ghanaCard", label: "Attested (alternative): Director 1: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.alt.director1.name", label: "Attested (alternative): Director 1: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.alt.director2.tin", label: "Attested (alternative): Director 2: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.alt.director2.ghanaCard", label: "Attested (alternative): Director 2: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.alt.director2.name", label: "Attested (alternative): Director 2: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.alt.secretary.tin", label: "Attested (alternative): Secretary: TIN", type: 'grid', section: 'M', page: 6, cols: 13 },
+  { key: "attest.alt.secretary.ghanaCard", label: "Attested (alternative): Secretary: Ghana Card", type: 'grid', section: 'M', page: 6, cols: 11 },
+  { key: "attest.alt.secretary.name", label: "Attested (alternative): Secretary: Name", type: 'grid', section: 'M', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.tin", label: "Auditor: TIN", type: 'grid', section: 'N', page: 6, cols: 13 },
+  { key: "auditor.ghanaCard", label: "Auditor: Ghana Card (10 boxes)", type: 'grid', section: 'N', page: 6, cols: 10 },
+  { key: "auditor.firmName", label: "Auditor: firm name", type: 'grid', section: 'N', page: 6, cols: 17, rows: 6 },
+  { key: "auditor.digitalAddress", label: "Auditor: Digital address", type: 'grid', section: 'N', page: 6, cols: 9 },
+  { key: "auditor.poBox", label: "Auditor: P.O. Box", type: 'grid', section: 'N', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.pmbDtd", label: "Auditor: PMB / DTD", type: 'grid', section: 'N', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.houseNo", label: "Auditor: House / building / flat", type: 'grid', section: 'N', page: 6, cols: 17, rows: 3 },
+  { key: "auditor.street", label: "Auditor: Street name", type: 'grid', section: 'N', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.city", label: "Auditor: city", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.district", label: "Auditor: district", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.region", label: "Auditor: region", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.mobile", label: "Auditor: mobile", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.officePhone", label: "Auditor: officePhone", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.consent", label: "Auditor: consent letter attached", type: 'check', section: 'N', page: 6 },
+  { key: "shares.authorised", label: "Authorised shares (total)", type: 'grid', section: 'O', page: 6, cols: 17 },
+  { key: "shares.statedCapital", label: "Stated capital (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.authorisedEquity", label: "Authorised: equity shares", type: 'grid', section: 'O', page: 6, cols: 17 },
+  { key: "shares.authorisedPref", label: "Authorised: preference shares", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.issuedEquity", label: "Issued: equity shares", type: 'grid', section: 'O', page: 6, cols: 17 },
+  { key: "shares.issuedPref", label: "Issued: preference shares", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.cashEquity", label: "Paid in cash: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.cashPref", label: "Paid in cash: preference (GHC)", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.otherEquity", label: "Paid otherwise: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.otherPref", label: "Paid otherwise: preference (GHC)", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.unpaidEquity", label: "Unpaid: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.dueEquity", label: "Due: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.unpaidPref", label: "Unpaid: preference (GHC)", type: 'grid', section: 'O', page: 7, cols: 15 },
+  { key: "shares.duePref", label: "Due: preference (GHC)", type: 'grid', section: 'O', page: 7, cols: 15 },
+  { key: "subscriber1.title.mr", label: "Subscriber 1: title MR", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.mrs", label: "Subscriber 1: title MRS", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.miss", label: "Subscriber 1: title MISS", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.ms", label: "Subscriber 1: title MS", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.dr", label: "Subscriber 1: title DR", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.firstName", label: "Subscriber 1: First name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.middleName", label: "Subscriber 1: Middle name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.lastName", label: "Subscriber 1: Last name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.formerName", label: "Subscriber 1: Former name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.tin", label: "Subscriber 1: TIN", type: 'grid', section: 'P', page: 7, cols: 13 },
+  { key: "subscriber1.ghanaCard", label: "Subscriber 1: Ghana Card", type: 'grid', section: 'P', page: 7, cols: 11 },
+  { key: "subscriber1.gender.male", label: "Subscriber 1: Male", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.gender.female", label: "Subscriber 1: Female", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.dob", label: "Subscriber 1: Date of birth", type: 'grid', section: 'P', page: 7, cols: 8 },
+  { key: "subscriber1.placeOfBirth", label: "Subscriber 1: Place of birth", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.nationality", label: "Subscriber 1: Nationality", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.occupation", label: "Subscriber 1: Occupation", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.digitalAddress", label: "Subscriber 1: Digital address", type: 'grid', section: 'P', page: 7, cols: 10 },
+  { key: "subscriber1.address", label: "Subscriber 1: Address", type: 'grid', section: 'P', page: 7, cols: 17, rows: 3 },
+  { key: "subscriber1.shares", label: "Subscriber 1: Shares to be taken", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.cash", label: "Subscriber 1: Consideration payable in cash (GHC)", type: 'grid', section: 'P', page: 7, cols: 14 },
+  { key: "subscriber2.title.mr", label: "Subscriber 2: title MR", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.mrs", label: "Subscriber 2: title MRS", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.miss", label: "Subscriber 2: title MISS", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.ms", label: "Subscriber 2: title MS", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.dr", label: "Subscriber 2: title DR", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.firstName", label: "Subscriber 2: First name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.middleName", label: "Subscriber 2: Middle name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.lastName", label: "Subscriber 2: Last name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.formerName", label: "Subscriber 2: Former name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.tin", label: "Subscriber 2: TIN", type: 'grid', section: 'Q', page: 7, cols: 13 },
+  { key: "subscriber2.ghanaCard", label: "Subscriber 2: Ghana Card", type: 'grid', section: 'Q', page: 7, cols: 11 },
+  { key: "subscriber2.gender.male", label: "Subscriber 2: Male", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.gender.female", label: "Subscriber 2: Female", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.dob", label: "Subscriber 2: Date of birth", type: 'grid', section: 'Q', page: 7, cols: 8 },
+  { key: "subscriber2.placeOfBirth", label: "Subscriber 2: Place of birth", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.nationality", label: "Subscriber 2: Nationality", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.occupation", label: "Subscriber 2: Occupation", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.digitalAddress", label: "Subscriber 2: Digital address", type: 'grid', section: 'Q', page: 7, cols: 10 },
+  { key: "subscriber2.address", label: "Subscriber 2: Address", type: 'grid', section: 'Q', page: 7, cols: 17, rows: 2 },
+  { key: "subscriber2.shares", label: "Subscriber 2: Shares to be taken", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.cash", label: "Subscriber 2: Consideration payable in cash (GHC)", type: 'grid', section: 'Q', page: 7, cols: 14 },
+  { key: "msme.revenue", label: "MSME: revenue envisaged", type: 'grid', section: 'W', page: 11, cols: 17 },
+  { key: "msme.employees", label: "MSME: employees envisaged", type: 'grid', section: 'W', page: 11, cols: 17 },
+  { key: "bop.now", label: "BOP: apply now", type: 'check', section: 'X', page: 11 },
+  { key: "bop.later", label: "BOP: apply later", type: 'check', section: 'X', page: 11 },
+  { key: "bop.have", label: "BOP: already have", type: 'check', section: 'X', page: 11 },
+  { key: "bop.reference", label: "BOP: reference no.", type: 'grid', section: 'X', page: 11, cols: 17 },
+];
+
+=== FILE: src/forms/form3/values.ts ===
+import type { z } from 'zod';
+import type { ClientDoc, PersonDraft } from '../../domain/client';
+import type { FormValues } from '../../engine/fillPdf';
+import type { DeepPartial } from '../../lib/types';
+import { SECTORS } from '../../schema/business';
+import { normalizeDigitalAddress } from '../../schema/common';
+import { SECRETARY_QUALIFICATIONS, type companySchema } from '../../schema/registration';
+import { B, dateBoxes, digitsOnly, fullName, ghanaCardTail, phone, tinBoxes } from '../helpers';
+
+type CompanyDraft = DeepPartial<z.input<typeof companySchema>>;
+type Addr = { houseNo?: string; streetName?: string; city?: string; district?: string; region?: string; digitalAddress?: string } | undefined;
+
+/** Form 3's digital-address boxes are 9 or 10 wide: write the code without hyphens ("WS1436447"). */
+const digitalBoxes = (s: string | undefined) => (s ? B(normalizeDigitalAddress(s)).replace(/-/g, '') : '');
+
+function addr(v: FormValues, prefix: string, a: Addr, country = false) {
+  v[`${prefix}.digitalAddress`] = digitalBoxes(a?.digitalAddress);
+  v[`${prefix}.houseNo`] = B(a?.houseNo);
+  v[`${prefix}.street`] = B(a?.streetName);
+  v[`${prefix}.city`] = B(a?.city);
+  v[`${prefix}.district`] = B(a?.district);
+  v[`${prefix}.region`] = B(a?.region);
+  if (country) v[`${prefix}.country`] = a ? 'GHANA' : '';
+}
+
+const TITLES = ['Mr', 'Mrs', 'Miss', 'Ms', 'Dr'] as const;
+
+/** The fields every individual block (director, secretary, subscriber) has in common. */
+function individual(v: FormValues, pfx: string, p: PersonDraft | undefined, withContact: boolean) {
+  for (const t of TITLES) v[`${pfx}.title.${t.toLowerCase()}`] = p?.title === t;
+  v[`${pfx}.firstName`] = B(p?.firstName);
+  v[`${pfx}.middleName`] = B(p?.middleName);
+  v[`${pfx}.lastName`] = B(p?.lastName);
+  v[`${pfx}.formerName`] = B(p?.formerName);
+  v[`${pfx}.gender.male`] = p?.gender === 'Male';
+  v[`${pfx}.gender.female`] = p?.gender === 'Female';
+  v[`${pfx}.dob`] = dateBoxes(p?.dob);
+  v[`${pfx}.placeOfBirth`] = B(p?.placeOfBirth);
+  v[`${pfx}.nationality`] = B(p?.nationality);
+  v[`${pfx}.occupation`] = B(p?.occupation);
+  v[`${pfx}.tin`] = tinBoxes(p?.tin);
+  v[`${pfx}.ghanaCard`] = ghanaCardTail(p?.ghanaCard);
+  if (withContact) {
+    v[`${pfx}.mobile1`] = phone(p?.mobile1);
+    v[`${pfx}.mobile2`] = phone(p?.mobile2);
+    v[`${pfx}.email`] = B(p?.email);
+  }
+}
+
+function attest(v: FormValues, pfx: string, p: PersonDraft | undefined) {
+  v[`${pfx}.tin`] = tinBoxes(p?.tin);
+  v[`${pfx}.ghanaCard`] = ghanaCardTail(p?.ghanaCard);
+  v[`${pfx}.name`] = fullName(p);
+}
+
+/** Everything Form 3 takes, from a (possibly half-filled) company client. Corporate and trustee sections stay blank. */
+export function buildForm3Values(doc: ClientDoc): FormValues {
+  const reg = doc.registration as CompanyDraft;
+  const person = (id: string | undefined) => doc.people.find((x) => x.id === id);
+  const v: FormValues = {};
+
+  // A
+  v['constitution.registered'] = reg.constitution === 'registered';
+  v['constitution.standard'] = reg.constitution === 'standard';
+  v['company.name'] = B(reg.companyName);
+  v['ending.ltd'] = reg.ending === 'LTD';
+  v['ending.limitedCompany'] = reg.ending === 'LIMITED COMPANY';
+  v['presentedBy.name'] = B(reg.presentedBy?.name);
+  v['presentedBy.tin'] = tinBoxes(reg.presentedBy?.tin);
+
+  // B / C / D
+  for (const s of SECTORS) v[`sector.${s}`] = reg.sectors?.includes(s) ?? false;
+  v['sector.otherText'] = B(reg.otherSector);
+  [0, 1, 2, 3].forEach((i) => (v[`isic.${i + 1}`] = B(reg.isicCodes?.[i])));
+  v['business.activityDescription'] = B(reg.activityDescription);
+  v['business.objects'] = B(reg.objects);
+
+  // E / F
+  addr(v, 'office', reg.registeredOffice);
+  v['principal.same'] = reg.principalSameAsRegistered === true;
+  if (reg.principalSameAsRegistered === false) addr(v, 'principal', reg.principalPlace);
+
+  // Postal + contact
+  if (reg.postal) {
+    v['postal.careOf'] = B(reg.postal.careOf);
+    v['postal.type.poBox'] = reg.postal.type === 'P O BOX';
+    v['postal.type.pmb'] = reg.postal.type === 'PMB';
+    v['postal.type.dtd'] = reg.postal.type === 'DTD';
+    v['postal.number'] = B(reg.postal.number);
+    v['postal.town'] = B(reg.postal.town);
+    v['postal.region'] = B(reg.postal.region);
+  }
+  const c = reg.contact;
+  v['contact.phone1'] = phone(c?.phone1);
+  v['contact.phone2'] = phone(c?.phone2);
+  v['contact.mobile1'] = phone(c?.mobile1);
+  v['contact.mobile2'] = phone(c?.mobile2);
+  v['contact.fax'] = B(c?.fax);
+  v['contact.email'] = B(c?.email);
+  v['contact.website'] = B(c?.website);
+
+  // J / K directors
+  const dirs = (reg.directorIds ?? []).slice(0, 2).map((id) => person(id));
+  dirs.forEach((p, i) => {
+    const pfx = `director${i + 1}`;
+    for (const k of ['insolvent', 'fraud', 'promotion'] as const) {
+      const yes = p?.declarations?.[k] === true;
+      v[`${pfx}.decl.${k}.yes`] = !!p && yes;
+      v[`${pfx}.decl.${k}.no`] = !!p && !yes;
+    }
+    v[`${pfx}.statDecl`] = !!p;
+    v[`${pfx}.consent`] = !!p;
+    individual(v, pfx, p, true);
+    addr(v, `${pfx}.res`, p?.residential, true);
+    addr(v, `${pfx}.occ`, p?.occupationalAddress, true);
+    v[`${pfx}.otherDirectorships`] = B(p?.otherDirectorships);
+  });
+
+  // L secretary
+  const sec = person(reg.secretaryId);
+  SECRETARY_QUALIFICATIONS.forEach((q, i) => (v[`secretary.qual.${i}`] = reg.secretaryQualifications?.includes(q) ?? false));
+  v['secretary.consent'] = !!sec;
+  individual(v, 'secretary', sec, true);
+  addr(v, 'secretary.res', sec?.residential, true);
+  v['secretary.email2'] = B(sec?.email);
+
+  // Attested by: two directors + secretary (default), or a stamp with one director + secretary
+  if (reg.attestation === 'stamp') {
+    attest(v, 'attest.stamp.director', dirs[0]);
+    attest(v, 'attest.stamp.secretary', sec);
+  } else if (dirs.length || sec) {
+    attest(v, 'attest.alt.director1', dirs[0]);
+    attest(v, 'attest.alt.director2', dirs[1]);
+    attest(v, 'attest.alt.secretary', sec);
+  }
+
+  // N auditor
+  const a = reg.auditor;
+  v['auditor.tin'] = tinBoxes(a?.tin);
+  v['auditor.ghanaCard'] = ghanaCardTail(a?.ghanaCard).replace(/-/g, '');
+  v['auditor.firmName'] = B(a?.firmName);
+  addr(v, 'auditor', a?.address);
+  v['auditor.poBox'] = B(a?.poBox);
+  v['auditor.pmbDtd'] = B(a?.pmbDtd);
+  v['auditor.mobile'] = phone(a?.mobile);
+  v['auditor.officePhone'] = phone(a?.officePhone);
+  v['auditor.consent'] = !!a?.firmName;
+
+  // O shares: issued shares and cash paid are the subscribers' totals
+  const subs = (reg.subscribers ?? []).slice(0, 2);
+  const issued = subs.reduce((n, s) => n + (s?.sharesToTake ?? 0), 0);
+  const cash = subs.reduce((n, s) => n + (s?.considerationCash ?? 0), 0);
+  const sh = reg.shares;
+  const pref = sh?.authorisedPreference ?? 0;
+  v['shares.authorised'] = sh?.authorisedEquity !== undefined ? digitsOnly((sh.authorisedEquity ?? 0) + pref) : '';
+  v['shares.statedCapital'] = digitsOnly(sh?.statedCapital);
+  v['shares.authorisedEquity'] = digitsOnly(sh?.authorisedEquity);
+  v['shares.authorisedPref'] = pref ? digitsOnly(pref) : '';
+  v['shares.issuedEquity'] = issued ? digitsOnly(issued) : '';
+  v['shares.cashEquity'] = cash ? digitsOnly(cash) : '';
+
+  // P / Q subscribers (individuals)
+  subs.forEach((s, i) => {
+    const pfx = `subscriber${i + 1}`;
+    const p = person(s?.personId);
+    individual(v, pfx, p, false);
+    v[`${pfx}.digitalAddress`] = digitalBoxes(p?.residential?.digitalAddress);
+    v[`${pfx}.address`] = B([p?.residential?.houseNo, p?.residential?.streetName, p?.residential?.city].filter(Boolean).join(' '));
+    v[`${pfx}.shares`] = digitsOnly(s?.sharesToTake);
+    v[`${pfx}.cash`] = digitsOnly(s?.considerationCash);
+  });
+
+  // W / X
+  v['msme.revenue'] = digitsOnly(reg.revenueEnvisaged);
+  v['msme.employees'] = digitsOnly(reg.employeesEnvisaged);
+  v['bop.now'] = reg.bop === 'now';
+  v['bop.later'] = reg.bop === 'later';
+  v['bop.have'] = reg.bop === 'have';
+  v['bop.reference'] = B(reg.bopReference);
+
+  return v;
+}
+
+=== FILE: src/forms/registry.ts ===
+import { form3 } from './form3';
+import { formA } from './formA';
+import type { FormDef } from './types';
+
+/** Every form the app can fill. Adding a form = a PDF + mapping in public/forms, a key list and a values builder. */
+export const FORMS: FormDef[] = [formA, form3];
+
+export const getForm = (id: string): FormDef | undefined => FORMS.find((f) => f.id === id);
+
+=== FILE: src/forms/sample.ts ===
+import type { ClientDoc } from '../domain/client';
+
+const address = {
+  houseNo: 'H/NO 12 ADWOA CLOSE',
+  streetName: 'LIBERATION ROAD',
+  city: 'TAKORADI',
+  district: 'SEKONDI-TAKORADI',
+  region: 'Western' as const,
+  digitalAddress: 'WS-143-6447',
+};
+
+/** A fully filled sole proprietorship: used for previews in the calibration tool and in tests. */
+export function sampleSoleClient(): ClientDoc {
+  return {
+    id: 'sample-sole',
+    label: 'Sample: Kofi Fresh Foods',
+    kind: 'sole',
+    status: 'draft',
+    people: [
+      {
+        id: 'p1',
+        title: 'Mr',
+        firstName: 'Kofi',
+        middleName: 'Asante',
+        lastName: 'Mensah',
+        gender: 'Male',
+        dob: '1990-05-14',
+        placeOfBirth: 'Takoradi',
+        nationality: 'Ghanaian',
+        occupation: 'Trader',
+        ghanaCard: 'GHA-123456789-0',
+        tin: 'GHA-123456789-0',
+        mobile1: '0244123456',
+        email: 'kofi.mensah@example.com',
+        residential: { ...address, houseNo: 'H/NO 7 PALM AVENUE', digitalAddress: 'WS-021-3345' },
+      },
+    ],
+    registration: {
+      kind: 'sole',
+      businessName: 'Kofi and Sons Fresh Farm Produce and General Merchandise',
+      commencementDate: '2026-12-01',
+      proprietorId: 'p1',
+      ownership: 'Rented',
+      sectors: ['Food Industry', 'Commerce/ Trading'],
+      isicCodes: ['4721', '0111'],
+      activityDescription: 'Retail sale of fresh farm produce, groceries and household goods.',
+      registeredOffice: address,
+      principalSameAsRegistered: true,
+      postal: { type: 'P O BOX', number: '123', town: 'Takoradi', region: 'Western' },
+      contact: { email: 'info@kofifresh.example.com', mobile1: '0244123456', phone1: '0312012345' },
+      revenueEnvisaged: 50000,
+      employeesEnvisaged: 3,
+      bop: 'later',
+    },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+/** A fully filled company with shares: two directors who are also the subscribers, plus a separate secretary. */
+export function sampleCompanyClient(): ClientDoc {
+  const sole = sampleSoleClient();
+  const base = sole.people[0]!;
+  const occ = { ...address, houseNo: 'PLOT 4 HARBOUR ROAD', digitalAddress: 'WS-010-2020' };
+  const p1 = { ...base, id: 'p1', occupationalAddress: occ, otherDirectorships: 'NONE', declarations: { insolvent: false } };
+  const p2 = {
+    ...base, id: 'p2', title: 'Mrs' as const, firstName: 'Ama', middleName: 'Serwaa', lastName: 'Boateng', gender: 'Female' as const,
+    dob: '1988-11-02', ghanaCard: 'GHA-987654321-1', tin: 'GHA-987654321-1', mobile1: '0551234567', email: 'ama.boateng@example.com',
+    occupationalAddress: occ, otherDirectorships: 'NONE',
+  };
+  const p3 = {
+    ...base, id: 'p3', title: 'Mr' as const, firstName: 'Yaw', middleName: undefined, lastName: 'Darko', dob: '1985-03-21',
+    ghanaCard: 'GHA-555555555-5', tin: undefined, mobile1: '0201234567', email: 'yaw.darko@example.com',
+  };
+  return {
+    id: 'sample-co',
+    label: 'Sample: Fresh Foods Ghana Ltd',
+    kind: 'company',
+    status: 'draft',
+    people: [p1, p2, p3],
+    registration: {
+      ...sole.registration,
+      kind: 'company',
+      companyType: 'shares',
+      companyName: 'Fresh Foods Ghana',
+      ending: 'LTD',
+      constitution: 'standard',
+      presentedBy: { name: 'Jai Presenter', tin: 'GHA-111222333-4' },
+      directorIds: ['p1', 'p2'],
+      secretaryId: 'p3',
+      secretaryQualifications: ['Tertiary level qualification'],
+      subscribers: [
+        { personId: 'p1', sharesToTake: 600, considerationCash: 600 },
+        { personId: 'p2', sharesToTake: 400, considerationCash: 400 },
+      ],
+      auditor: { firmName: 'Mensima Audit and Advisory', tin: 'C0012345678', mobile: '0201112222', address, poBox: 'PO BOX 55' },
+      shares: { authorisedEquity: 1000, statedCapital: 1000 },
+      objects: 'Wholesale and retail of fresh farm produce.',
+      proprietorId: undefined,
+      businessName: undefined,
+      ownership: undefined,
+    } as never,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+=== FILE: public/forms/form-3.mapping.json ===
+{
+ "form": "form-3",
+ "version": 1,
+ "fields": [
+  {"type":"check","key":"constitution.registered","page":0,"x":240.35,"y":142.4,"w":18.48,"h":14.52},
+  {"type":"check","key":"constitution.standard","page":0,"x":406.69,"y":142.4,"w":18.48,"h":14.52},
+  {"type":"grid","key":"company.name","page":0,"cols":19,"rows":8,"x":110.94,"cellW":18.48,"y":185.96,"cellH":14.52},
+  {"type":"check","key":"ending.ltd","page":0,"x":147.92,"y":302.15,"w":18.48,"h":14.52},
+  {"type":"check","key":"ending.limitedCompany","page":0,"x":277.31,"y":302.15,"w":18.48,"h":14.52},
+  {"type":"grid","key":"presentedBy.name","page":0,"cols":19,"rows":2,"x":110.94,"cellW":18.48,"y":316.67,"cellH":14.52},
+  {"type":"grid","key":"presentedBy.tin","page":0,"cols":13,"x":258.83,"cellW":18.48,"y":345.71,"cellH":14.52},
+  {"type":"check","key":"sector.Legal","page":0,"x":92.46,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Utilities","page":0,"x":92.46,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Tourism","page":0,"x":92.46,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Insurance","page":0,"x":92.46,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Agriculture","page":0,"x":92.46,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Oil and Gas","page":0,"x":92.46,"y":447.37,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Construction","page":0,"x":92.46,"y":461.89,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Telecom/ICT","page":0,"x":92.46,"y":476.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":184.88,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Education","page":0,"x":184.88,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Quarry / Mining","page":0,"x":184.88,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Entertainment","page":0,"x":184.88,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Food Industry","page":0,"x":184.88,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Manufacturing","page":0,"x":184.88,"y":447.37,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Pharmaceutical","page":0,"x":184.88,"y":461.89,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Security","page":0,"x":184.88,"y":476.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Media","page":0,"x":295.79,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Shipping & Port","page":0,"x":295.79,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Hospitality","page":0,"x":295.79,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Health Care","page":0,"x":295.79,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Securities/Brokers","page":0,"x":295.79,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Commerce/ Trading","page":0,"x":295.79,"y":447.37,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Banking and Finance","page":0,"x":295.79,"y":461.89,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Sanitation","page":0,"x":295.79,"y":476.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Transport/Aerospace","page":0,"x":443.68,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":443.68,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Fashion/Beautification","page":0,"x":443.68,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Refinery of Minerals","page":0,"x":443.68,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Others","page":0,"x":443.68,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"paragraph","key":"sector.otherText","page":0,"x":316.0,"y":447.37,"w":144.0,"lineH":14.52,"lines":3},
+  {"type":"grid","key":"isic.1","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":534.49,"cellH":14.52},
+  {"type":"grid","key":"isic.2","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":549.01,"cellH":14.55},
+  {"type":"grid","key":"isic.3","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":563.56,"cellH":14.52},
+  {"type":"grid","key":"isic.4","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":578.08,"cellH":14.52},
+  {"type":"paragraph","key":"business.activityDescription","page":0,"x":18.6,"y":607.12,"w":443.6,"lineH":14.52,"lines":3},
+  {"type":"paragraph","key":"business.objects","page":0,"x":18.6,"y":665.2,"w":443.6,"lineH":14.52,"lines":6},
+  {"type":"grid","key":"office.digitalAddress","page":1,"cols":10,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"office.houseNo","page":1,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"grid","key":"office.street","page":1,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":90.06,"cellH":14.52},
+  {"type":"grid","key":"office.city","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":119.1,"cellH":14.52},
+  {"type":"grid","key":"office.district","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"grid","key":"office.region","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":148.16,"cellH":14.52},
+  {"type":"check","key":"principal.same","page":1,"x":258.83,"y":191.72,"w":18.48,"h":14.52},
+  {"type":"grid","key":"principal.digitalAddress","page":1,"cols":10,"x":147.92,"cellW":18.48,"y":206.24,"cellH":14.52},
+  {"type":"grid","key":"principal.houseNo","page":1,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":220.76,"cellH":14.52},
+  {"type":"grid","key":"principal.street","page":1,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":264.32,"cellH":14.54},
+  {"type":"grid","key":"principal.city","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":293.39,"cellH":14.52},
+  {"type":"grid","key":"principal.district","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":307.91,"cellH":14.52},
+  {"type":"grid","key":"principal.region","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":322.43,"cellH":14.52},
+  {"type":"grid","key":"postal.careOf","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"check","key":"postal.type.poBox","page":1,"x":203.36,"y":627.4,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.pmb","page":1,"x":277.31,"y":627.4,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.dtd","page":1,"x":332.77,"y":627.4,"w":18.48,"h":14.52},
+  {"type":"grid","key":"postal.number","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"postal.town","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"postal.region","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.52},
+  {"type":"grid","key":"contact.phone1","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"contact.phone2","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":714.54,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile1","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile2","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"contact.fax","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"contact.email","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"contact.website","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"check","key":"director1.decl.insolvent.yes","page":2,"x":203.36,"y":133.62,"w":18.48,"h":14.54},
+  {"type":"check","key":"director1.decl.insolvent.no","page":2,"x":277.31,"y":133.62,"w":18.48,"h":14.54},
+  {"type":"check","key":"director1.decl.fraud.yes","page":2,"x":203.36,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.decl.fraud.no","page":2,"x":277.31,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.decl.promotion.yes","page":2,"x":203.36,"y":206.24,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.decl.promotion.no","page":2,"x":277.31,"y":206.24,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.statDecl","page":2,"x":203.36,"y":220.76,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.consent","page":2,"x":369.73,"y":220.76,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.mr","page":2,"x":184.88,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.mrs","page":2,"x":258.83,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.miss","page":2,"x":332.77,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.ms","page":2,"x":388.21,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.dr","page":2,"x":443.68,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director1.firstName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":249.8,"cellH":14.52},
+  {"type":"grid","key":"director1.middleName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":264.32,"cellH":14.55},
+  {"type":"grid","key":"director1.lastName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":278.87,"cellH":14.52},
+  {"type":"grid","key":"director1.formerName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":293.39,"cellH":14.52},
+  {"type":"check","key":"director1.gender.male","page":2,"x":184.88,"y":307.91,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.gender.female","page":2,"x":258.83,"y":307.91,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director1.dob","page":2,"cols":8,"x":147.92,"cellW":18.48,"y":322.43,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"director1.placeOfBirth","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":336.95,"cellH":14.52},
+  {"type":"grid","key":"director1.nationality","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":351.47,"cellH":14.52},
+  {"type":"grid","key":"director1.occupation","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"director1.mobile1","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"director1.mobile2","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":395.03,"cellH":14.52},
+  {"type":"grid","key":"director1.fax","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"grid","key":"director1.email","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":424.09,"cellH":14.52},
+  {"type":"grid","key":"director1.tin","page":2,"cols":13,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"director1.ghanaCard","page":2,"cols":11,"x":258.83,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"director1.res.digitalAddress","page":2,"cols":9,"x":147.92,"cellW":18.48,"y":496.69,"cellH":14.52},
+  {"type":"grid","key":"director1.res.houseNo","page":2,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.53},
+  {"type":"grid","key":"director1.res.street","page":2,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"director1.res.city","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":583.84,"cellH":14.52},
+  {"type":"grid","key":"director1.res.district","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"director1.res.region","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"director1.res.country","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":627.4,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.digitalAddress","page":2,"cols":9,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.houseNo","page":2,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.53},
+  {"type":"grid","key":"director1.occ.street","page":2,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.city","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.district","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.region","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.country","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"director1.otherDirectorships","page":3,"cols":17,"rows":5,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"check","key":"director2.decl.insolvent.yes","page":3,"x":203.36,"y":249.8,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.insolvent.no","page":3,"x":277.31,"y":249.8,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.fraud.yes","page":3,"x":203.36,"y":278.87,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.fraud.no","page":3,"x":277.31,"y":278.87,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.promotion.yes","page":3,"x":203.36,"y":322.43,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.promotion.no","page":3,"x":277.31,"y":322.43,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.statDecl","page":3,"x":203.36,"y":336.95,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.consent","page":3,"x":369.73,"y":336.95,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.mr","page":3,"x":184.88,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.mrs","page":3,"x":258.83,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.miss","page":3,"x":332.77,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.ms","page":3,"x":388.21,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.dr","page":3,"x":443.68,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director2.firstName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"director2.middleName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"director2.lastName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":395.03,"cellH":14.52},
+  {"type":"grid","key":"director2.formerName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"check","key":"director2.gender.male","page":3,"x":184.88,"y":424.09,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.gender.female","page":3,"x":258.83,"y":424.09,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director2.dob","page":3,"cols":8,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"director2.placeOfBirth","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"director2.nationality","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"grid","key":"director2.occupation","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":482.17,"cellH":14.52},
+  {"type":"grid","key":"director2.mobile1","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":496.69,"cellH":14.52},
+  {"type":"grid","key":"director2.mobile2","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52},
+  {"type":"grid","key":"director2.fax","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"director2.email","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"grid","key":"director2.tin","page":3,"cols":13,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"director2.ghanaCard","page":3,"cols":11,"x":258.83,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"director2.res.digitalAddress","page":3,"cols":9,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"director2.res.houseNo","page":3,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":627.4,"cellH":14.52},
+  {"type":"grid","key":"director2.res.street","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"director2.res.city","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.52},
+  {"type":"grid","key":"director2.res.district","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":685.48,"cellH":14.54},
+  {"type":"grid","key":"director2.res.region","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"director2.res.country","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":714.54,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.digitalAddress","page":3,"cols":9,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.houseNo","page":4,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.street","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.city","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":61.02,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.district","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":75.54,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.region","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":90.06,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.country","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":104.58,"cellH":14.52},
+  {"type":"grid","key":"director2.otherDirectorships","page":4,"cols":17,"rows":4,"x":147.92,"cellW":18.48,"y":119.1,"cellH":14.53},
+  {"type":"check","key":"secretary.qual.0","page":4,"x":388.21,"y":249.8,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.1","page":4,"x":388.21,"y":264.32,"w":18.48,"h":14.55},
+  {"type":"check","key":"secretary.qual.2","page":4,"x":388.21,"y":278.87,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.3","page":4,"x":388.21,"y":293.39,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.4","page":4,"x":388.21,"y":307.91,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.5","page":4,"x":388.21,"y":322.43,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.6","page":4,"x":388.21,"y":336.95,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.consent","page":4,"x":147.92,"y":365.99,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.mr","page":4,"x":184.88,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.mrs","page":4,"x":258.83,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.miss","page":4,"x":332.77,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.ms","page":4,"x":388.21,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.dr","page":4,"x":443.68,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"grid","key":"secretary.firstName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":395.03,"cellH":14.52},
+  {"type":"grid","key":"secretary.middleName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"grid","key":"secretary.lastName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":424.09,"cellH":14.52},
+  {"type":"grid","key":"secretary.formerName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"secretary.tin","page":4,"cols":13,"x":147.92,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"secretary.ghanaCard","page":4,"cols":11,"x":258.83,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"check","key":"secretary.gender.male","page":4,"x":184.88,"y":496.69,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.gender.female","page":4,"x":258.83,"y":496.69,"w":18.48,"h":14.52},
+  {"type":"grid","key":"secretary.dob","page":4,"cols":8,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"secretary.placeOfBirth","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"secretary.nationality","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"grid","key":"secretary.occupation","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"secretary.mobile1","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"secretary.mobile2","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":583.84,"cellH":14.52},
+  {"type":"grid","key":"secretary.fax","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"secretary.email","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.digitalAddress","page":4,"cols":9,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.houseNo","page":4,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.53},
+  {"type":"grid","key":"secretary.res.street","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.city","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":714.54,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.district","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.region","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.country","page":5,"cols":17,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"secretary.email2","page":5,"cols":17,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.director.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":351.47,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.director.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.director.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.secretary.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.secretary.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.secretary.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director1.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"grid","key":"attest.alt.director1.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director1.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director2.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director2.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director2.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.53},
+  {"type":"grid","key":"attest.alt.secretary.tin","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.secretary.ghanaCard","page":6,"cols":11,"x":258.83,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.secretary.name","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"grid","key":"auditor.tin","page":6,"cols":13,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"grid","key":"auditor.ghanaCard","page":6,"cols":10,"x":277.31,"cellW":18.48,"y":148.16,"cellH":14.52},
+  {"type":"grid","key":"auditor.firmName","page":6,"cols":17,"rows":6,"x":147.92,"cellW":18.48,"y":162.68,"cellH":14.52},
+  {"type":"grid","key":"auditor.digitalAddress","page":6,"cols":9,"x":147.92,"cellW":18.48,"y":249.8,"cellH":14.52},
+  {"type":"grid","key":"auditor.poBox","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":278.87,"cellH":14.52},
+  {"type":"grid","key":"auditor.pmbDtd","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":307.91,"cellH":14.52},
+  {"type":"grid","key":"auditor.houseNo","page":6,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":336.95,"cellH":14.52},
+  {"type":"grid","key":"auditor.street","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"auditor.city","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"grid","key":"auditor.district","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":424.09,"cellH":14.52},
+  {"type":"grid","key":"auditor.region","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"auditor.mobile","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"auditor.officePhone","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"check","key":"auditor.consent","page":6,"x":147.92,"y":482.17,"w":18.48,"h":14.52},
+  {"type":"grid","key":"shares.authorised","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52},
+  {"type":"grid","key":"shares.statedCapital","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"shares.authorisedEquity","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"shares.authorisedPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"shares.issuedEquity","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"shares.issuedPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"shares.cashEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"shares.cashPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"shares.otherEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":685.48,"cellH":14.54},
+  {"type":"grid","key":"shares.otherPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"shares.unpaidEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"shares.dueEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"shares.unpaidPref","page":7,"cols":15,"x":184.88,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"shares.duePref","page":7,"cols":15,"x":184.88,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"check","key":"subscriber1.title.mr","page":7,"x":184.88,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.mrs","page":7,"x":240.35,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.miss","page":7,"x":295.79,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.ms","page":7,"x":351.25,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.dr","page":7,"x":406.69,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber1.firstName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"grid","key":"subscriber1.middleName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":148.16,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.lastName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":162.68,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.formerName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":177.2,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.tin","page":7,"cols":13,"x":147.92,"cellW":18.48,"y":191.72,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.ghanaCard","page":7,"cols":11,"x":258.83,"cellW":18.48,"y":206.24,"cellH":14.52},
+  {"type":"check","key":"subscriber1.gender.male","page":7,"x":184.88,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.gender.female","page":7,"x":258.83,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber1.dob","page":7,"cols":8,"x":147.92,"cellW":18.48,"y":249.8,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"subscriber1.placeOfBirth","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":264.32,"cellH":14.55},
+  {"type":"grid","key":"subscriber1.nationality","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":278.87,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.occupation","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":293.39,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.digitalAddress","page":7,"cols":10,"x":147.92,"cellW":18.48,"y":307.91,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.address","page":7,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":322.43,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.shares","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.cash","page":7,"cols":14,"x":203.36,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"check","key":"subscriber2.title.mr","page":7,"x":184.88,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.mrs","page":7,"x":240.35,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.miss","page":7,"x":295.79,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.ms","page":7,"x":351.25,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.dr","page":7,"x":406.69,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber2.firstName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.middleName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":482.17,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.lastName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":496.69,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.formerName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.tin","page":7,"cols":13,"x":147.92,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.ghanaCard","page":7,"cols":11,"x":258.83,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"check","key":"subscriber2.gender.male","page":7,"x":184.88,"y":569.32,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.gender.female","page":7,"x":258.83,"y":569.32,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber2.dob","page":7,"cols":8,"x":147.92,"cellW":18.48,"y":583.84,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"subscriber2.placeOfBirth","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.nationality","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.occupation","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":627.4,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.digitalAddress","page":7,"cols":10,"x":147.92,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.address","page":7,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.shares","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":685.48,"cellH":14.54},
+  {"type":"grid","key":"subscriber2.cash","page":7,"cols":14,"x":203.36,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"msme.revenue","page":11,"cols":17,"x":147.92,"cellW":18.48,"y":119.1,"cellH":14.52},
+  {"type":"grid","key":"msme.employees","page":11,"cols":17,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"check","key":"bop.now","page":11,"x":147.92,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.later","page":11,"x":277.31,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.have","page":11,"x":406.69,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"grid","key":"bop.reference","page":11,"cols":17,"x":147.92,"cellW":18.48,"y":177.2,"cellH":14.52}
+ ]
+}
+
+=== FILE: src/features/client/ClientPage.tsx ===
+import { useLiveQuery } from 'dexie-react-hooks';
+import { addPerson, getClient, patchClient, removePerson } from '../../db/clients';
+import { checkReadiness } from '../../domain/readiness';
+import { CompanyEditor } from './CompanyEditor';
+import { PersonEditor } from './PersonEditor';
+import { PrintPanel } from './PrintPanel';
+import { RegistrationEditor } from './RegistrationEditor';
+
+export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
+  const doc = useLiveQuery(() => getClient(id), [id]);
+  if (!doc) return <p className="meta">Loading…</p>;
+  const r = checkReadiness(doc);
+  const issues = [...r.errors, ...r.warnings];
+  const issue = (path: string) => r.errors.find((i) => i.path === path) ?? issues.find((i) => i.path === path);
+  const reg = doc.registration as {
+    proprietorId?: string;
+    directorIds?: string[];
+    secretaryId?: string;
+    subscribers?: { personId?: string }[];
+  };
+  const rolesOf = (id: string): string[] => {
+    if (doc.kind === 'sole') return reg.proprietorId === id ? ['Proprietor'] : [];
+    const out: string[] = [];
+    (reg.directorIds ?? []).forEach((d, i) => d === id && out.push(`Director ${i + 1}`));
+    if (reg.secretaryId === id) out.push('Secretary');
+    (reg.subscribers ?? []).forEach((s, i) => s?.personId === id && out.push(`Subscriber ${i + 1}`));
+    return out;
+  };
+
+  return (
+    <>
+      <div className="row">
+        <button className="ghost" onClick={onBack}>← Clients</button>
+        <input
+          key={doc.label}
+          defaultValue={doc.label}
+          onBlur={(e) => e.target.value !== doc.label && void patchClient(doc.id, { label: e.target.value })}
+        />
+        <select value={doc.status} onChange={(e) => void patchClient(doc.id, { status: e.target.value as typeof doc.status })}>
+          <option value="draft">Draft</option><option value="printed">Printed</option><option value="filed">Filed</option>
+        </select>
+      </div>
+
+      <h2>People</h2>
+      {doc.people.map((p, i) => (
+        <PersonEditor
+          key={p.id}
+          clientId={doc.id}
+          person={p}
+          index={i}
+          issue={issue}
+          roles={rolesOf(p.id)}
+          onRemove={() => confirm('Remove this person?') && void removePerson(doc.id, p.id)}
+        />
+      ))}
+      <button className="ghost" onClick={() => void addPerson(doc.id)}>+ Add person</button>
+
+      {doc.kind === 'company' && <CompanyEditor doc={doc} issue={issue} />}
+      <RegistrationEditor doc={doc} issue={issue} />
+      <PrintPanel doc={doc} />
+    </>
+  );
+}
+
+=== FILE: src/features/client/CompanyEditor.tsx ===
+import type { ClientDoc } from '../../domain/client';
+import { updateRegistration } from '../../db/clients';
+import { GHANA_REGIONS as REGIONS } from '../../schema/common';
+import { ATTESTATIONS, ENDINGS, MAX_SUBSCRIBERS, SECRETARY_QUALIFICATIONS } from '../../schema/registration';
+import { personLabel } from '../../schema/person';
+import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
+
+interface Sub { personId?: string; sharesToTake?: number; considerationCash?: number }
+
+/** Form 3 company-only details: name, directors, secretary, subscribers, auditor, shares. */
+export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+  const reg = doc.registration as Record<string, unknown> & { directorIds?: string[]; subscribers?: Sub[]; secretaryQualifications?: string[] };
+  const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
+  const err = (path: string) => issue(`registration.${path}`);
+  const t = (label: string, path: string, o: { numeric?: boolean; wide?: boolean; type?: 'number' | 'tel' | 'email' } = {}) => (
+    <TextField label={label} value={getPath(reg, path)} type={o.type} wide={o.wide} error={err(path)} onSave={(v) => set(path, o.numeric ? num(v) : clean(v))} />
+  );
+  const personName = (id: string | undefined) => personLabel(doc.people.find((p) => p.id === id)) || '(unnamed)';
+  const PersonSelect = (p: { label: string; value?: string; onPick: (id: string | undefined) => void; error?: ReturnType<IssueFor> }) => (
+    <label className="fld">
+      <span>{p.label}</span>
+      <select value={p.value ?? ''} onChange={(e) => p.onPick(clean(e.target.value))}>
+        <option value="">Choose…</option>
+        {doc.people.map((x) => (<option key={x.id} value={x.id}>{personName(x.id)}</option>))}
+      </select>
+      {p.error && <em className="err">{p.error.message}</em>}
+    </label>
+  );
+
+  const dirs = reg.directorIds ?? [];
+  const setDir = (i: number, id: string | undefined) => {
+    const next = [0, 1].map((n) => (n === i ? id : dirs[n])).filter((x): x is string => !!x);
+    set('directorIds', next);
+  };
+  const subs: Sub[] = reg.subscribers ?? [];
+  const setSub = (i: number, patch: Sub) => {
+    const next = Array.from({ length: MAX_SUBSCRIBERS }, (_, n) => (n === i ? { ...subs[n], ...patch } : subs[n])).filter((s): s is Sub => !!s && !!s.personId);
+    set('subscribers', next);
+  };
+  const quals = reg.secretaryQualifications ?? [];
+
+  return (
+    <section className="card">
+      <h3>Company details (Form 3)</h3>
+      <div className="grid2">
+        {t('Company name*', 'companyName', { wide: true })}
+        <SelectField label="Ending with*" value={reg.ending} options={ENDINGS} onSave={(v) => set('ending', clean(v))} error={err('ending')} />
+        <SelectField label="Constitution*" value={reg.constitution} options={['standard', 'registered']} onSave={(v) => set('constitution', clean(v))} error={err('constitution')} />
+        {t('Presented by: name*', 'presentedBy.name')}
+        {t('Presented by: TIN', 'presentedBy.tin')}
+        <TextArea label="Nature of business / objects (optional)" value={reg.objects} onSave={(v) => set('objects', clean(v))} />
+        <SelectField label="Authentication" value={reg.attestation ?? 'directors'} options={ATTESTATIONS} blank="Two directors + secretary" onSave={(v) => set('attestation', clean(v))} />
+      </div>
+
+      <h4>Directors* (two)</h4>
+      <div className="grid2">
+        {[0, 1].map((i) => (
+          <PersonSelect key={i} label={`Director ${i + 1}`} value={dirs[i]} onPick={(id) => setDir(i, id)} error={i === 0 ? err('directorIds') : undefined} />
+        ))}
+      </div>
+
+      <h4>Company secretary*</h4>
+      <div className="grid2">
+        <PersonSelect label="Secretary (individual)" value={reg.secretaryId as string | undefined} onPick={(id) => set('secretaryId', id)} error={err('secretaryId')} />
+      </div>
+      <div className="chips">
+        {SECRETARY_QUALIFICATIONS.map((q) => (
+          <CheckField key={q} label={q} checked={quals.includes(q)} onSave={(on) => set('secretaryQualifications', on ? [...quals, q] : quals.filter((x) => x !== q))} />
+        ))}
+      </div>
+      {err('secretaryQualifications') && <em className="err">{err('secretaryQualifications')!.message}</em>}
+
+      <h4>Subscribers* (up to {MAX_SUBSCRIBERS})</h4>
+      {Array.from({ length: MAX_SUBSCRIBERS }, (_, i) => (
+        <div className="grid3" key={i}>
+          <PersonSelect label={`Subscriber ${i + 1}`} value={subs[i]?.personId} onPick={(id) => setSub(i, { personId: id })} error={i === 0 ? err('subscribers') : undefined} />
+          <TextField label="Shares to take" type="number" value={subs[i]?.sharesToTake} onSave={(v) => subs[i]?.personId && setSub(i, { sharesToTake: num(v) })} />
+          <TextField label="Cash paid (GHS)" type="number" value={subs[i]?.considerationCash} onSave={(v) => subs[i]?.personId && setSub(i, { considerationCash: num(v) })} />
+        </div>
+      ))}
+
+      <h4>Shares and stated capital</h4>
+      <div className="grid2">
+        {t('Authorised equity shares*', 'shares.authorisedEquity', { numeric: true, type: 'number' })}
+        {t('Authorised preference shares', 'shares.authorisedPreference', { numeric: true, type: 'number' })}
+        {t('Stated capital (GHS)*', 'shares.statedCapital', { numeric: true, type: 'number' })}
+      </div>
+      <p className="meta">Issued shares and cash paid are totalled from the subscribers.</p>
+
+      <h4>Auditor*</h4>
+      <div className="grid2">
+        {t('Firm name*', 'auditor.firmName', { wide: true })}
+        {t('TIN', 'auditor.tin')}
+        {t('Ghana Card (individual auditor)', 'auditor.ghanaCard')}
+        {t('Mobile*', 'auditor.mobile', { type: 'tel' })}
+        {t('Office phone', 'auditor.officePhone', { type: 'tel' })}
+        {t('P.O. Box', 'auditor.poBox')}
+        {t('PMB / DTD', 'auditor.pmbDtd')}
+        {t('House / building / flat*', 'auditor.address.houseNo')}
+        {t('Street*', 'auditor.address.streetName')}
+        {t('City*', 'auditor.address.city')}
+        {t('District*', 'auditor.address.district')}
+        <SelectField label="Region*" value={getPath(reg, 'auditor.address.region')} options={REGIONS} onSave={(v) => set('auditor.address.region', clean(v))} error={err('auditor.address.region')} />
+        {t('Digital address*', 'auditor.address.digitalAddress')}
+      </div>
+    </section>
+  );
+}
+
+=== FILE: src/features/client/PersonEditor.tsx ===
+import type { PersonDraft } from '../../domain/client';
+import { updatePerson } from '../../db/clients';
+import { GENDERS, GHANA_REGIONS, TITLES } from '../../schema/common';
+import { personLabel } from '../../schema/person';
+import { CheckField, SelectField, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+
+export function PersonEditor(p: {
+  clientId: string;
+  person: PersonDraft;
+  index: number;
+  roles: string[];
+  issue: (path: string) => ReturnType<IssueFor>;
+  onRemove: () => void;
+}) {
+  const { person, clientId } = p;
+  const base = `people[${p.index}]`;
+  const save = (path: string) => (v: string) => void updatePerson(clientId, person.id, nest(path, clean(v)) as never);
+  const t = (label: string, path: string, extra: { type?: 'date' | 'email' | 'tel'; wide?: boolean; placeholder?: string } = {}) => (
+    <TextField label={label} value={getPath(person, path)} onSave={save(path)} error={p.issue(`${base}.${path}`)} {...extra} />
+  );
+  const noTin = !person.tin;
+  return (
+    <details className="card person" open={!person.firstName}>
+      <summary>
+        <strong>{personLabel(person) || 'New person'}</strong>
+        {p.roles.map((r) => (
+          <span className="pill" key={r}>{r}</span>
+        ))}
+      </summary>
+      <div className="grid2">
+        <SelectField label="Title*" value={person.title} options={TITLES} onSave={save('title')} error={p.issue(`${base}.title`)} />
+        <SelectField label="Gender*" value={person.gender} options={GENDERS} onSave={save('gender')} error={p.issue(`${base}.gender`)} />
+        {t('First name*', 'firstName')}
+        {t('Middle name', 'middleName')}
+        {t('Last name*', 'lastName')}
+        {t('Former name', 'formerName')}
+        {t('Date of birth*', 'dob', { type: 'date' })}
+        {t('Place of birth*', 'placeOfBirth')}
+        {t('Nationality*', 'nationality')}
+        {t('Occupation*', 'occupation')}
+        {t('Ghana Card No.*', 'ghanaCard', { placeholder: 'GHA-000000000-0' })}
+        {t('TIN (blank = none)', 'tin')}
+        {t('Mobile 1*', 'mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'mobile2', { type: 'tel' })}
+        {t('Email*', 'email', { type: 'email' })}
+        {t("Mother's full name (GRA TIN form)", 'mothersFullName')}
+      </div>
+      {noTin && <p className="meta warn">No TIN: the form says "Fill the GRA TIN form attached".</p>}
+      <h4>Residential address</h4>
+      <div className="grid2">
+        {t('House / building / flat*', 'residential.houseNo')}
+        {t('Landmark', 'residential.landmark')}
+        {t('Street*', 'residential.streetName')}
+        {t('City*', 'residential.city')}
+        {t('District*', 'residential.district')}
+        <SelectField label="Region*" value={getPath(person, 'residential.region')} options={GHANA_REGIONS} onSave={save('residential.region')} error={p.issue(`${base}.residential.region`)} />
+        {t('Digital address*', 'residential.digitalAddress', { placeholder: 'GA-123-4567' })}
+      </div>
+      {p.roles.some((r) => r.startsWith('Director')) && (
+        <>
+          <h4>Director details (Form 3)</h4>
+          <div className="grid2">
+            {t('Other directorships* (NONE if none)', 'otherDirectorships', { wide: true })}
+          </div>
+          <div className="chips">
+            {(['insolvent', 'fraud', 'promotion'] as const).map((k) => (
+              <CheckField
+                key={k}
+                label={{ insolvent: 'Declaration i: director of an insolvent company (YES)', fraud: 'Declaration ii: convicted of fraud/dishonesty (YES)', promotion: 'Declaration iii: convicted re company promotion/management (YES)' }[k]}
+                checked={person.declarations?.[k] === true}
+                onSave={(on) => void updatePerson(clientId, person.id, { declarations: { [k]: on } } as never)}
+              />
+            ))}
+          </div>
+          <h4>Occupational address (workplace)</h4>
+          <div className="grid2">
+            {t('House / building / flat*', 'occupationalAddress.houseNo')}
+            {t('Street*', 'occupationalAddress.streetName')}
+            {t('City*', 'occupationalAddress.city')}
+            {t('District*', 'occupationalAddress.district')}
+            <SelectField label="Region*" value={getPath(person, 'occupationalAddress.region')} options={GHANA_REGIONS} onSave={save('occupationalAddress.region')} error={p.issue(`${base}.occupationalAddress.region`)} />
+            {t('Digital address*', 'occupationalAddress.digitalAddress', { placeholder: 'GA-123-4567' })}
+          </div>
+        </>
+      )}
+      <div className="row end">
+        <button className="danger" onClick={p.onRemove}>Remove person</button>
+      </div>
+    </details>
+  );
+}
+
+=== FILE: src/features/client/RegistrationEditor.tsx ===
+import type { ClientDoc } from '../../domain/client';
+import { updateRegistration } from '../../db/clients';
+import { GHANA_REGIONS } from '../../schema/common';
+import { BOP_CHOICES, SECTORS } from '../../schema/business';
+import { POSTAL_TYPES } from '../../schema/address';
+import { OWNERSHIP } from '../../schema/registration';
+import { personLabel } from '../../schema/person';
+import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
+const BOP_LABEL: Record<string, string> = { now: 'Apply for BOP now', later: 'Apply for BOP later', have: 'Already have a BOP' };
+
+/** Business details shared by Form A and Form 3 (the company-only parts live in CompanyEditor). */
+export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+  const reg = doc.registration as Record<string, unknown>;
+  const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
+  const err = (path: string) => issue(`registration.${path}`);
+  const t = (label: string, path: string, o: { type?: 'date' | 'number' | 'email' | 'tel'; wide?: boolean; numeric?: boolean; placeholder?: string } = {}) => (
+    <TextField
+      label={label}
+      value={getPath(reg, path)}
+      type={o.type}
+      wide={o.wide}
+      placeholder={o.placeholder}
+      error={err(path)}
+      onSave={(v) => set(path, o.numeric ? num(v) : clean(v))}
+    />
+  );
+  const addr = (base: string) => (
+    <div className="grid2">
+      {t('House / building / flat*', `${base}.houseNo`)}
+      {t('Landmark', `${base}.landmark`)}
+      {t('Street*', `${base}.streetName`)}
+      {t('City*', `${base}.city`)}
+      {t('District*', `${base}.district`)}
+      <SelectField label="Region*" value={getPath(reg, `${base}.region`)} options={GHANA_REGIONS} onSave={(v) => set(`${base}.region`, clean(v))} error={err(`${base}.region`)} />
+      {t('Digital address*', `${base}.digitalAddress`, { placeholder: 'GA-123-4567' })}
+    </div>
+  );
+  const sectors = (reg.sectors as string[] | undefined) ?? [];
+  const isic = ((reg.isicCodes as string[] | undefined) ?? []).join(', ');
+  const same = reg.principalSameAsRegistered === true;
+  const owner = reg.ownership === 'Owner Occupied';
+  const proprietors = doc.people.map((p) => p.id);
+  const sole = doc.kind === 'sole';
+
+  return (
+    <section className="card">
+      <h3>{sole ? 'Business details (Form A)' : 'Business details (Form 3)'}</h3>
+      {sole && <div className="grid2">
+        {t('Business name*', 'businessName', { wide: true })}
+        {t('Date of commencement*', 'commencementDate', { type: 'date' })}
+        <label className="fld">
+          <span>Proprietor*</span>
+          <select value={(reg.proprietorId as string) ?? ''} onChange={(e) => set('proprietorId', clean(e.target.value))}>
+            <option value="">Choose…</option>
+            {proprietors.map((id) => (
+              <option key={id} value={id}>{personLabel(doc.people.find((p) => p.id === id)) || '(unnamed)'}</option>
+            ))}
+          </select>
+          {err('proprietorId') && <em className="err">{err('proprietorId')!.message}</em>}
+        </label>
+      </div>}
+
+      <h4>Sector(s)*</h4>
+      <div className="chips">
+        {SECTORS.map((s) => (
+          <CheckField key={s} label={s} checked={sectors.includes(s)} onSave={(on) => set('sectors', on ? [...sectors, s] : sectors.filter((x) => x !== s))} />
+        ))}
+      </div>
+      {sectors.includes('Others') && <div className="grid2">{t('Other sector (write-in)', 'otherSector', { wide: true })}</div>}
+      {err('sectors') && <em className="err">{err('sectors')!.message}</em>}
+
+      <h4>Principal activities</h4>
+      <div className="grid2">
+        <TextField
+          label="ISIC codes (4 digits, up to 3, comma-separated)"
+          value={isic}
+          wide
+          error={err('isicCodes')}
+          onSave={(v) => set('isicCodes', v.split(/[\s,;]+/).filter(Boolean))}
+        />
+        <TextArea label="Brief description of business activities (if no ISIC code)" value={reg.activityDescription} onSave={(v) => set('activityDescription', clean(v))} error={err('activityDescription')} />
+      </div>
+
+      <h4>Registered office</h4>
+      {addr('registeredOffice')}
+      {sole && <div className="grid2">
+        <SelectField label="Ownership of premises*" value={reg.ownership} options={OWNERSHIP} onSave={(v) => set('ownership', clean(v))} error={err('ownership')} />
+        {owner && (
+          <>
+            <CheckField label="Part of it is rented out" checked={reg.partRented === true} onSave={(on) => set('partRented', on)} />
+            {reg.partRented === true && t('Landlord / tenant details', 'landlordName', { wide: true })}
+          </>
+        )}
+      </div>}
+
+      <h4>Principal place of business</h4>
+      <CheckField label="Same as registered office" checked={same} onSave={(on) => set('principalSameAsRegistered', on)} />
+      {reg.principalSameAsRegistered === false && addr('principalPlace')}
+
+      <h4>Postal address</h4>
+      <div className="grid2">
+        {t('C/O', 'postal.careOf')}
+        <SelectField label="Type*" value={getPath(reg, 'postal.type')} options={POSTAL_TYPES} onSave={(v) => set('postal.type', clean(v))} error={err('postal.type')} />
+        {t('Number*', 'postal.number')}
+        {t('Town*', 'postal.town')}
+        <SelectField label="Region*" value={getPath(reg, 'postal.region')} options={GHANA_REGIONS} onSave={(v) => set('postal.region', clean(v))} error={err('postal.region')} />
+      </div>
+
+      <h4>Business contact</h4>
+      <div className="grid2">
+        {t('Email*', 'contact.email', { type: 'email' })}
+        {t('Mobile 1*', 'contact.mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'contact.mobile2', { type: 'tel' })}
+        {t('Phone 1', 'contact.phone1', { type: 'tel' })}
+        {t('Phone 2', 'contact.phone2', { type: 'tel' })}
+        {t('Fax', 'contact.fax')}
+        {t('Website', 'contact.website')}
+      </div>
+
+      <h4>MSME and BOP</h4>
+      <div className="grid2">
+        {t('Revenue envisaged (GHS)*', 'revenueEnvisaged', { numeric: true, type: 'number' })}
+        {t('Employees envisaged*', 'employeesEnvisaged', { numeric: true, type: 'number' })}
+        <label className="fld">
+          <span>Business operating permit*</span>
+          <select value={(reg.bop as string) ?? ''} onChange={(e) => set('bop', clean(e.target.value))}>
+            <option value="">Choose…</option>
+            {BOP_CHOICES.map((b) => (
+              <option key={b} value={b}>{BOP_LABEL[b]}</option>
+            ))}
+          </select>
+          {err('bop') && <em className="err">{err('bop')!.message}</em>}
+        </label>
+        {reg.bop === 'have' && t('BOP reference no.', 'bopReference')}
+      </div>
+    </section>
+  );
+}
+
+=== FILE: src/index.css ===
+:root {
+  --green: #14532d;
+  --bg: #f6f7f5;
+  --card: #ffffff;
+  --line: #d9ded8;
+  --text: #1c211d;
+  --muted: #5d675f;
+  --bad: #b42318;
+  --warn: #946200;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+header h1 { margin: 0; font-size: 1.4rem; color: var(--green); }
+header p { margin: 4px 0 16px; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+input { flex: 1; min-width: 160px; }
+button { cursor: pointer; background: var(--green); color: #fff; border-color: var(--green); }
+button.ghost { background: #fff; color: var(--green); }
+button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
+.client { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.client h3 { margin: 0 0 2px; font-size: 1rem; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.pill { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--green); }
+.msg { margin: 8px 0 0; font-size: 0.9rem; }
+
+/* ---- navigation ---- */
+.nav { display: flex; gap: 6px; margin-bottom: 12px; }
+.nav button { background: #fff; color: var(--green); }
+.nav button.on { background: var(--green); color: #fff; }
+.wrap.wide { max-width: none; padding: 8px 12px; }
+.ghost-btn { cursor: pointer; padding: 8px 10px; border: 1px solid var(--green); color: var(--green); border-radius: 8px; background: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- calibration tool ---- */
+.cal { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start; }
+.cal-stage { min-width: 0; overflow: auto; max-height: calc(100vh - 90px); }
+.cal-bar { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0; }
+.cal-bar select { max-width: 280px; }
+.cal-page { position: relative; margin-top: 8px; box-shadow: 0 0 0 1px var(--line); }
+.cal-page canvas, .cal-page svg { position: absolute; left: 0; top: 0; }
+.cal-page svg.armed { cursor: crosshair; }
+.cal-side { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 90px); }
+.cal-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; min-height: 120px; flex: 1; }
+.cal-section { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 6px 8px 2px; background: #f0f3ef; position: sticky; top: 0; }
+.cal-key { display: block; width: 100%; text-align: left; background: #fff; color: var(--text); border: 0; border-bottom: 1px solid #eef1ed; border-radius: 0; padding: 5px 8px; font-size: 0.85rem; }
+.cal-key.on { background: #e7f3ea; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.num { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--muted); }
+.num input { min-width: 0; width: 100%; padding: 4px 6px; }
+.nudge { align-items: center; }
+.cal-preview { position: fixed; inset: 3vh 3vw; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cal-preview iframe { flex: 1; border: 0; }
+input[type='checkbox'], input[type='range'], input[type='file'] { flex: none; min-width: 0; padding: 0; }
+.cal-bar label, .cal .row label { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Client detail */
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 8px 0; }
+@media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+.fld { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
+.fld.wide { grid-column: 1 / -1; }
+.fld input, .fld select, .fld textarea { font: inherit; color: var(--text); width: 100%; flex: none; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.err { color: var(--bad); font-style: normal; font-size: 0.75rem; }
+.chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 10px; }
+.chk { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
+.chk input { flex: none; width: auto; min-width: 0; }
+.person summary { cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+h4 { margin: 14px 0 4px; color: var(--green); font-size: 0.9rem; }
+.issues { margin: 6px 0; padding-left: 18px; font-size: 0.82rem; }
+.issues.warn { color: var(--warn); }
+iframe.preview { width: 100%; height: 80vh; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+.names input { flex: 1; min-width: 110px; }
+.grid3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px 12px; margin: 6px 0; }
+@media (max-width: 560px) { .grid3 { grid-template-columns: 1fr; } }
+
+=== FILE: src/forms/form3/form3.test.ts ===
+import { describe, it, expect } from 'vitest';
+import raw from '../../../public/forms/form-3.mapping.json?raw';
+import { checkReadiness } from '../../domain/readiness';
+import { validateMapping } from '../../engine/mapping';
+import { sampleCompanyClient } from '../sample';
+import { FORM_3_KEYS } from './keys';
+import { buildForm3Values } from './values';
+
+const mapping = (() => {
+  const r = validateMapping(JSON.parse(raw));
+  if (!r.mapping) throw new Error(r.issues.join('; '));
+  return r.mapping;
+})();
+
+describe('Form 3 mapping', () => {
+  it('maps exactly the catalogue keys (sector Estate/Housing is printed twice)', () => {
+    const keys = mapping.fields.map((f) => f.key);
+    expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual(['sector.Estate/Housing']);
+    const known = FORM_3_KEYS.map((k) => k.key);
+    expect(keys.filter((k) => !known.includes(k))).toEqual([]);
+    expect(known.filter((k) => !keys.includes(k))).toEqual([]);
+  });
+  it('keeps every field on its page', () => {
+    for (const f of mapping.fields) {
+      expect(f.page).toBeGreaterThanOrEqual(0);
+      expect(f.page).toBeLessThanOrEqual(11);
+    }
+  });
+});
+
+describe('buildForm3Values', () => {
+  const doc = sampleCompanyClient();
+  const v = buildForm3Values(doc);
+  it('sample company is ready to print', () => {
+    expect(checkReadiness(doc).errors).toEqual([]);
+  });
+  it('only produces known keys', () => {
+    const known = new Set(FORM_3_KEYS.map((k) => k.key));
+    expect(Object.keys(v).filter((k) => !known.has(k))).toEqual([]);
+  });
+  it('fills company, directors, secretary and subscribers', () => {
+    expect(v['company.name']).toBe('FRESH FOODS GHANA');
+    expect(v['ending.ltd']).toBe(true);
+    expect(v['constitution.standard']).toBe(true);
+    expect(v['director1.firstName']).toBe('KOFI');
+    expect(v['director2.firstName']).toBe('AMA');
+    expect(v['director2.title.mrs']).toBe(true);
+    expect(v['director1.decl.insolvent.no']).toBe(true);
+    expect(v['director1.decl.insolvent.yes']).toBe(false);
+    expect(v['secretary.lastName']).toBe('DARKO');
+    expect(v['secretary.qual.0']).toBe(true);
+    expect(v['secretary.tin']).toBe('');
+    expect(v['subscriber1.shares']).toBe('600');
+    expect(v['subscriber2.cash']).toBe('400');
+  });
+  it('derives share totals from the subscribers', () => {
+    expect(v['shares.authorised']).toBe('1000');
+    expect(v['shares.issuedEquity']).toBe('1000');
+    expect(v['shares.cashEquity']).toBe('1000');
+  });
+  it('writes digital addresses without hyphens for the short boxes', () => {
+    expect(v['office.digitalAddress']).toBe('WS1436447');
+    expect(v['director1.res.digitalAddress']).toBe('WS0213345');
+  });
+  it('uses the alternative attestation by default, the stamp one on request', () => {
+    expect(v['attest.alt.director1.name']).toBe('KOFI ASANTE MENSAH');
+    expect(v['attest.alt.director2.name']).toBe('AMA SERWAA BOATENG');
+    expect(v['attest.alt.secretary.name']).toBe('YAW DARKO');
+    expect(v['attest.stamp.director.name']).toBeUndefined();
+    const stamped = structuredClone(doc);
+    (stamped.registration as { attestation?: string }).attestation = 'stamp';
+    const s = buildForm3Values(stamped);
+    expect(s['attest.stamp.director.name']).toBe('KOFI ASANTE MENSAH');
+    expect(s['attest.alt.director1.name']).toBeUndefined();
+  });
+  it('requires directors to have an occupational address and other directorships', () => {
+    const d = sampleCompanyClient();
+    delete d.people[0]!.occupationalAddress;
+    delete d.people[0]!.otherDirectorships;
+    const msgs = checkReadiness(d).errors.map((e) => e.path);
+    expect(msgs.some((p) => p === 'people[0].occupationalAddress')).toBe(true);
+    expect(msgs).toContain('people[0].otherDirectorships');
+  });
+  it('copes with a blank draft', () => {
+    const empty = { ...doc, people: [], registration: { kind: 'company' } as never };
+    expect(() => buildForm3Values(empty)).not.toThrow();
+  });
+});
+
+=== FILE: src/test/fixtures.ts ===
+import type { ClientDoc, PersonDraft } from '../domain/client';
+import type { DeepPartial } from '../lib/types';
+import type { RegistrationInput } from '../schema/registration';
+
+export const address = {
+  houseNo: 'H/NO 12',
+  landmark: 'Near the market',
+  streetName: 'Liberation Road',
+  city: 'Takoradi',
+  district: 'Sekondi-Takoradi',
+  region: 'Western' as const,
+  digitalAddress: 'WS-143-6447',
+};
+
+export function person(id: string, over: Partial<PersonDraft> = {}): PersonDraft {
+  return {
+    id,
+    title: 'Mr',
+    firstName: 'Kofi',
+    lastName: 'Mensah',
+    gender: 'Male',
+    dob: '1990-05-14',
+    placeOfBirth: 'Takoradi',
+    nationality: 'Ghanaian',
+    occupation: 'Trader',
+    ghanaCard: 'GHA-123456789-0',
+    tin: 'GHA-123456789-0',
+    mobile1: '0244123456',
+    email: 'kofi@example.com',
+    residential: address,
+    ...over,
+  };
+}
+
+const businessBits = {
+  sectors: ['Food Industry' as const],
+  isicCodes: ['1079'],
+  registeredOffice: address,
+  principalSameAsRegistered: true,
+  contact: { email: 'biz@example.com', mobile1: '0244123456' },
+  revenueEnvisaged: 50000,
+  employeesEnvisaged: 3,
+  bop: 'later' as const,
+};
+
+export function soleClient(): ClientDoc {
+  const registration: DeepPartial<RegistrationInput> = {
+    kind: 'sole',
+    businessName: 'Kofi Fresh Foods',
+    commencementDate: '2026-12-01',
+    proprietorId: 'p1',
+    ownership: 'Rented',
+    ...businessBits,
+  };
+  return {
+    id: 'c-sole',
+    label: 'Kofi Fresh Foods',
+    kind: 'sole',
+    status: 'draft',
+    people: [person('p1')],
+    registration,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+export function companyClient(): ClientDoc {
+  const registration: DeepPartial<RegistrationInput> = {
+    kind: 'company',
+    companyType: 'shares',
+    companyName: 'Fresh Foods Ghana',
+    ending: 'LTD',
+    secretaryQualifications: ['Tertiary level qualification'],
+    constitution: 'standard',
+    presentedBy: { name: 'Jai', tin: 'GHA-999999999-9' },
+    directorIds: ['p1', 'p2'],
+    secretaryId: 'p2',
+    subscribers: [
+      { personId: 'p1', sharesToTake: 500, considerationCash: 500 },
+      { personId: 'p2', sharesToTake: 500, considerationCash: 500 },
+    ],
+    auditor: { firmName: 'Audit & Co', mobile: '0201234567', address },
+    shares: { authorisedEquity: 1000, statedCapital: 1000 },
+    ...businessBits,
+  };
+  return {
+    id: 'c-co',
+    label: 'Fresh Foods Ghana',
+    kind: 'company',
+    status: 'draft',
+    people: [person('p1', { occupationalAddress: address, otherDirectorships: 'NONE' }), person('p2', { occupationalAddress: address, otherDirectorships: 'NONE', firstName: 'Ama', gender: 'Female', title: 'Mrs', ghanaCard: 'GHA-987654321-1', tin: 'GHA-987654321-1' })],
+    registration,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+

@@ -1,0 +1,1646 @@
+=== FILE: README.md ===
+# BizReg Filler
+
+Fills Ghana ORC registration forms (Form A: sole proprietorship, Form 3: company with shares) from one client record.
+Everything runs in the browser; data is stored locally in IndexedDB.
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # typecheck + production build (PWA)
+```
+
+## Rebuild from a bundled TXT
+
+```bash
+node scripts/split-txt.mjs phase1.txt .
+```
+
+## Layout
+
+```
+src/schema/   Zod schemas: the single source of truth for client data
+src/lib/      names, formatting, merge helpers
+src/domain/   ClientDoc type and the readiness (validation) check
+src/db/       Dexie database, client repository, backup/restore
+src/test/     test setup
+public/forms/ blank ORC PDFs go here (Phase 2)
+```
+
+## Notes
+
+- Data never leaves the device. Clearing site data deletes it: export a backup regularly.
+- Form limits for now: 2 directors, 2 subscribers (more needs the ORC supplementary sheets).
+
+=== FILE: package.json ===
+{
+  "name": "bizreg-filler",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^4.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "fake-indexeddb": "^6.2.8",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.1"
+  }
+}
+
+=== FILE: tsconfig.json ===
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "types": ["vite/client"]
+  },
+  "include": ["src", "vite.config.ts"]
+}
+
+=== FILE: vite.config.ts ===
+import { defineConfig } from 'vitest/config';
+import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
+
+export default defineConfig({
+  plugins: [
+    react(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: ['icon.svg'],
+      manifest: {
+        name: 'BizReg Filler',
+        short_name: 'BizReg',
+        description: 'Fill Ghana business registration forms from client details.',
+        theme_color: '#14532d',
+        background_color: '#f6f7f5',
+        display: 'standalone',
+        start_url: '/',
+        icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
+      },
+      workbox: {
+        // Blank ORC PDFs are cached so the app works fully offline (used from Phase 2).
+        globPatterns: ['**/*.{js,css,html,svg,pdf,json}'],
+        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+      },
+    }),
+  ],
+  test: {
+    environment: 'node',
+    setupFiles: ['./src/test/setup.ts'],
+  },
+});
+
+=== FILE: .gitignore ===
+node_modules
+dist
+dev-dist
+*.local
+
+=== FILE: index.html ===
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#14532d" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <title>BizReg Filler</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
+=== FILE: public/icon.svg ===
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#14532d"/>
+  <path d="M148 96h160l76 76v244a20 20 0 0 1-20 20H148a20 20 0 0 1-20-20V116a20 20 0 0 1 20-20z" fill="#f6f7f5"/>
+  <path d="M308 96v64a12 12 0 0 0 12 12h64z" fill="#bbd3c2"/>
+  <rect x="172" y="224" width="168" height="16" rx="8" fill="#14532d"/>
+  <rect x="172" y="268" width="168" height="16" rx="8" fill="#14532d"/>
+  <rect x="172" y="312" width="104" height="16" rx="8" fill="#14532d"/>
+  <path d="M296 372l24 24 48-52" fill="none" stroke="#14532d" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+
+=== FILE: scripts/split-txt.mjs ===
+// Rebuild a project folder from a bundled TXT.
+//
+// Usage:  node scripts/split-txt.mjs phase1.txt [outputDir]
+//
+// The TXT has one block per file, each starting with a line like:
+//   === FILE: src/schema/person.ts ===
+// Everything after that line, up to the next header, is the file's content.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, normalize, resolve } from 'node:path';
+
+const [input, outDir = '.'] = process.argv.slice(2);
+if (!input) {
+  console.error('Usage: node scripts/split-txt.mjs <bundle.txt> [outputDir]');
+  process.exit(1);
+}
+
+const root = resolve(outDir);
+const lines = readFileSync(input, 'utf8').replace(/\r\n/g, '\n').split('\n');
+const header = /^=== FILE: (.+?) ===$/;
+
+let current = null;
+let buf = [];
+let written = 0;
+
+function flush() {
+  if (!current) return;
+  while (buf.length && buf[buf.length - 1] === '') buf.pop();
+  const target = resolve(join(root, normalize(current)));
+  if (!target.startsWith(root)) throw new Error(`Refusing to write outside ${root}: ${current}`);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, buf.join('\n') + '\n');
+  console.log('wrote', current);
+  written++;
+}
+
+for (const line of lines) {
+  const m = header.exec(line);
+  if (m) {
+    flush();
+    current = m[1];
+    buf = [];
+  } else if (current) {
+    buf.push(line);
+  }
+}
+flush();
+console.log(`\n${written} files written to ${root}`);
+
+=== FILE: src/main.tsx ===
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { App } from './App';
+import './index.css';
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+
+=== FILE: src/index.css ===
+:root {
+  --green: #14532d;
+  --bg: #f6f7f5;
+  --card: #ffffff;
+  --line: #d9ded8;
+  --text: #1c211d;
+  --muted: #5d675f;
+  --bad: #b42318;
+  --warn: #946200;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+header h1 { margin: 0; font-size: 1.4rem; color: var(--green); }
+header p { margin: 4px 0 16px; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+input { flex: 1; min-width: 160px; }
+button { cursor: pointer; background: var(--green); color: #fff; border-color: var(--green); }
+button.ghost { background: #fff; color: var(--green); }
+button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
+.client { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.client h3 { margin: 0 0 2px; font-size: 1rem; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.pill { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--green); }
+.msg { margin: 8px 0 0; font-size: 0.9rem; }
+
+=== FILE: src/App.tsx ===
+import { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from './db/db';
+import { createClient, deleteClient } from './db/clients';
+import { exportBackup, importBackup } from './db/backup';
+import { checkReadiness } from './domain/readiness';
+import type { RegistrationKind } from './schema/registration';
+
+/**
+ * Phase 1 shell: proves the schema, database, readiness check and backup work end to end.
+ * The real intake and form screens arrive in Phases 3 to 5.
+ */
+export function App() {
+  const clients = useLiveQuery(() => db.clients.orderBy('updatedAt').reverse().toArray(), []);
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState<RegistrationKind>('sole');
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function onCreate() {
+    await createClient(kind, label);
+    setLabel('');
+  }
+
+  async function onExport() {
+    const json = await exportBackup();
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bizreg-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMessage({ text: 'Backup downloaded. It contains personal data: keep it somewhere safe.' });
+  }
+
+  async function onImport(file: File) {
+    try {
+      const r = await importBackup(await file.text(), 'merge');
+      setMessage({ text: `Imported: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged.` });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Import failed', bad: true });
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  return (
+    <div className="wrap">
+      <header>
+        <h1>BizReg Filler</h1>
+        <p>Phase 1: foundation. Data stays on this device.</p>
+      </header>
+
+      <section className="card">
+        <div className="row">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Client / business name"
+            onKeyDown={(e) => e.key === 'Enter' && onCreate()}
+          />
+          <select value={kind} onChange={(e) => setKind(e.target.value as RegistrationKind)}>
+            <option value="sole">Sole proprietorship (Form A)</option>
+            <option value="company">Company with shares (Form 3)</option>
+          </select>
+          <button onClick={onCreate}>Add client</button>
+        </div>
+      </section>
+
+      {clients?.length === 0 && <p className="meta">No clients yet.</p>}
+      {clients?.map((c) => {
+        const r = checkReadiness(c);
+        return (
+          <article className="card client" key={c.id}>
+            <div>
+              <h3>{c.label}</h3>
+              <div className="meta">
+                {c.kind === 'sole' ? 'Form A' : 'Form 3'} · {c.people.length} people ·{' '}
+                <span className="pill">{c.status}</span>
+              </div>
+              <div className="meta">
+                {r.ready ? (
+                  <span className="ok">Ready to print</span>
+                ) : (
+                  <span className="bad">{r.errors.length} missing/invalid</span>
+                )}
+                {r.warnings.length > 0 && <span className="warn"> · {r.warnings.length} to check</span>}
+              </div>
+            </div>
+            <button className="danger" onClick={() => confirm(`Delete "${c.label}"?`) && deleteClient(c.id)}>
+              Delete
+            </button>
+          </article>
+        );
+      })}
+
+      <section className="card">
+        <div className="row">
+          <button className="ghost" onClick={onExport}>Export backup</button>
+          <button className="ghost" onClick={() => fileRef.current?.click()}>Import backup</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={(e) => e.target.files?.[0] && onImport(e.target.files[0])}
+          />
+        </div>
+        {message && <p className={`msg ${message.bad ? 'bad' : ''}`}>{message.text}</p>}
+      </section>
+    </div>
+  );
+}
+
+=== FILE: src/lib/types.ts ===
+/** Recursively optional. Drafts are stored in this shape so a client record can be saved half-filled. */
+export type DeepPartial<T> = T extends (infer U)[]
+  ? DeepPartial<U>[]
+  : T extends object
+    ? { [K in keyof T]?: DeepPartial<T[K]> }
+    : T;
+
+=== FILE: src/lib/format.ts ===
+/** Collapse runs of whitespace and trim. */
+export function clean(s: string): string {
+  return s.trim().replace(/\s+/g, ' ');
+}
+
+/** The forms ask for BLOCK LETTERS with single spaces between words. */
+export function toBlock(s: string | undefined): string {
+  return s ? clean(s).toUpperCase() : '';
+}
+
+export function isRealDate(iso: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+/** Whole years between an ISO date and `on` (default: today). */
+export function ageOn(iso: string, on: Date = new Date()): number {
+  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
+  let age = on.getUTCFullYear() - y;
+  const beforeBirthday =
+    on.getUTCMonth() + 1 < m || (on.getUTCMonth() + 1 === m && on.getUTCDate() < d);
+  if (beforeBirthday) age -= 1;
+  return age;
+}
+
+/**
+ * Split an ISO date for the DD MM YYYY character boxes on the forms.
+ * `boxes` is the 8 characters in print order: D D M M Y Y Y Y.
+ */
+export function dateParts(iso: string): { dd: string; mm: string; yyyy: string; boxes: string[] } {
+  const [yyyy = '', mm = '', dd = ''] = iso.split('-');
+  return { dd, mm, yyyy, boxes: [...(dd + mm + yyyy)] };
+}
+
+/** Spread a string across `n` boxes (padded with empty strings, truncated if longer). */
+export function toBoxes(s: string, n: number): string[] {
+  const chars = [...s];
+  return Array.from({ length: n }, (_, i) => chars[i] ?? '');
+}
+
+=== FILE: src/lib/names.ts ===
+import { clean } from './format';
+
+export type Title = 'Mr' | 'Mrs' | 'Miss' | 'Ms' | 'Dr';
+
+const TITLES: Record<string, Title> = {
+  mr: 'Mr',
+  mister: 'Mr',
+  mrs: 'Mrs',
+  miss: 'Miss',
+  ms: 'Ms',
+  dr: 'Dr',
+};
+
+export interface SplitName {
+  title?: Title;
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  /** True when the split is a guess worth a human glance (3+ name parts). */
+  needsReview: boolean;
+}
+
+/**
+ * Split the template's single "Full Name" into First / Middle / Last.
+ * Accepts "Kwame Asante Mensah", "Mr. Kwame Mensah" and "Mensah, Kwame Asante".
+ * The forms need three fields, so the UI shows this as an editable preview.
+ */
+export function splitFullName(full: string): SplitName {
+  let tokens: string[];
+  const s = clean(full);
+  if (s.includes(',')) {
+    const i = s.indexOf(',');
+    const last = clean(s.slice(0, i)).split(' ').filter(Boolean);
+    const rest = clean(s.slice(i + 1)).split(' ').filter(Boolean);
+    tokens = [...rest, ...last];
+  } else {
+    tokens = s.split(' ').filter(Boolean);
+  }
+
+  let title: Title | undefined;
+  const head = tokens[0]?.toLowerCase().replace(/\.$/, '');
+  if (head && TITLES[head] && tokens.length > 1) {
+    title = TITLES[head];
+    tokens = tokens.slice(1);
+  }
+
+  const first = tokens[0] ?? '';
+  const last = tokens.length > 1 ? (tokens[tokens.length - 1] ?? '') : '';
+  const middle = tokens.length > 2 ? tokens.slice(1, -1).join(' ') : undefined;
+
+  return {
+    ...(title ? { title } : {}),
+    firstName: first,
+    ...(middle ? { middleName: middle } : {}),
+    lastName: last,
+    needsReview: tokens.length > 2,
+  };
+}
+
+=== FILE: src/lib/merge.ts ===
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Merge `patch` into `base` recursively. Plain objects are merged, arrays and scalars are replaced.
+ * A key set to `undefined` in the patch deletes it, so a field can be cleared from a draft.
+ */
+export function mergeDeep<T>(base: T, patch: unknown): T {
+  if (!isPlainObject(base) || !isPlainObject(patch)) return patch as T;
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) delete out[k];
+    else out[k] = isPlainObject(out[k]) && isPlainObject(v) ? mergeDeep(out[k], v) : v;
+  }
+  return out as T;
+}
+
+=== FILE: src/schema/common.ts ===
+import { z } from 'zod';
+import { clean, isRealDate } from '../lib/format';
+
+export const GHANA_REGIONS = [
+  'Greater Accra',
+  'Ashanti',
+  'Western',
+  'Western North',
+  'Central',
+  'Eastern',
+  'Volta',
+  'Oti',
+  'Northern',
+  'Savannah',
+  'North East',
+  'Upper East',
+  'Upper West',
+  'Bono',
+  'Bono East',
+  'Ahafo',
+] as const;
+
+export const TITLES = ['Mr', 'Mrs', 'Miss', 'Ms', 'Dr'] as const;
+export const GENDERS = ['Male', 'Female'] as const;
+
+// ---------------------------------------------------------------------------
+// Normalisers: take what a client types and return the canonical form.
+// They never throw; invalid input is returned tidied so the validator can reject it.
+// ---------------------------------------------------------------------------
+
+/** "gha123456789 0" -> "GHA-123456789-0" */
+export function normalizeGhanaCard(raw: string): string {
+  const s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const m = /^GHA(\d{9})(\d)$/.exec(s);
+  return m ? `GHA-${m[1]}-${m[2]}` : raw.trim().toUpperCase();
+}
+
+/** "+233 24 412 3456" / "244123456" -> "0244123456" */
+export function normalizePhone(raw: string): string {
+  let d = raw.replace(/\D/g, '');
+  if (d.startsWith('233') && d.length === 12) d = '0' + d.slice(3);
+  else if (d.length === 9 && !d.startsWith('0')) d = '0' + d;
+  return d;
+}
+
+/** "ga1436447" -> "GA-143-6447"; 8-digit forms become "XX-1234-5678". */
+export function normalizeDigitalAddress(raw: string): string {
+  const s = raw.toUpperCase().replace(/[\s-]/g, '');
+  const m = /^([A-Z]{2})(\d{3,4})(\d{4})$/.exec(s);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : raw.trim().toUpperCase();
+}
+
+/** Individuals' TIN is normally their Ghana Card number; legacy TINs are alphanumeric. */
+export function normalizeTin(raw: string): string {
+  const s = raw.trim().toUpperCase().replace(/\s+/g, '');
+  const asCard = normalizeGhanaCard(s);
+  return /^GHA-\d{9}-\d$/.test(asCard) ? asCard : s;
+}
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+
+/** Required text, whitespace-collapsed. */
+export const text = z.string({ error: 'Required' }).trim().min(1, 'Required').transform(clean);
+
+/** Make a string schema optional; '' counts as "not provided". Inner error messages are preserved. */
+export const optional = <T extends z.ZodType<string, string>>(schema: T) =>
+  z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v : undefined))
+    .pipe(schema.optional());
+
+export const optionalText = optional(text);
+
+export const ghanaCard = z
+  .string({ error: 'Required' })
+  .trim()
+  .transform(normalizeGhanaCard)
+  .pipe(z.string().regex(/^GHA-\d{9}-\d$/, 'Ghana Card must look like GHA-123456789-0'));
+
+export const phone = z
+  .string({ error: 'Required' })
+  .trim()
+  .transform(normalizePhone)
+  .pipe(z.string().regex(/^0\d{9}$/, 'Phone must be 10 digits, e.g. 0244123456'));
+
+export const digitalAddress = z
+  .string({ error: 'Required' })
+  .trim()
+  .transform(normalizeDigitalAddress)
+  .pipe(z.string().regex(/^[A-Z]{2}-\d{3,4}-\d{4}$/, 'Digital address must look like GA-143-6447'));
+
+/** TIN: loose on purpose (Ghana Card number or a legacy alphanumeric TIN). Tighten once confirmed with GRA. */
+export const tin = z
+  .string({ error: 'Required' })
+  .trim()
+  .transform(normalizeTin)
+  .pipe(z.string().regex(/^(GHA-\d{9}-\d|[A-Z0-9]{9,15})$/, 'TIN looks wrong: use the Ghana Card number or the GRA TIN'));
+
+export const email = z
+  .string({ error: 'Required' })
+  .trim()
+  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Enter a valid email address')
+  .transform((s) => s.toLowerCase());
+
+/** ISO date, YYYY-MM-DD. */
+export const isoDate = z
+  .string({ error: 'Required' })
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .refine(isRealDate, 'Not a real calendar date');
+
+export const money = z.number({ error: 'Enter an amount' }).nonnegative('Cannot be negative');
+export const count = z.number({ error: 'Enter a number' }).int('Whole number only').nonnegative('Cannot be negative');
+
+=== FILE: src/schema/address.ts ===
+import { z } from 'zod';
+import { GHANA_REGIONS, digitalAddress, optionalText, text } from './common';
+
+/** A physical address as the ORC forms ask for it (residential, registered office, principal place of business). */
+export const addressSchema = z.object(
+  {
+    /** "House/Building/Flat (Name or House No.)/LMB" */
+    houseNo: text,
+    landmark: optionalText,
+    streetName: text,
+    city: text,
+    district: text,
+    region: z.enum(GHANA_REGIONS, { error: 'Choose a region' }),
+    digitalAddress,
+  },
+  { error: 'Required' },
+);
+export type Address = z.output<typeof addressSchema>;
+export type AddressInput = z.input<typeof addressSchema>;
+
+export const POSTAL_TYPES = ['P O BOX', 'PMB', 'DTD'] as const;
+
+/** Postal address block: tick one of P O Box / PMB / DTD and give the number. */
+export const postalAddressSchema = z.object(
+  {
+    careOf: optionalText,
+    type: z.enum(POSTAL_TYPES, { error: 'Choose P O Box, PMB or DTD' }),
+    number: text,
+    town: text,
+    region: z.enum(GHANA_REGIONS, { error: 'Choose a region' }),
+    district: optionalText,
+  },
+  { error: 'Required' },
+);
+export type PostalAddress = z.output<typeof postalAddressSchema>;
+
+=== FILE: src/schema/person.ts ===
+import { z } from 'zod';
+import {
+  GENDERS,
+  TITLES,
+  digitalAddress,
+  email,
+  ghanaCard,
+  isoDate,
+  optional,
+  optionalText,
+  phone,
+  text,
+  tin,
+} from './common';
+import { addressSchema } from './address';
+
+/**
+ * One natural person. Entered once, then referenced by role (proprietor, director,
+ * secretary, subscriber) from the registration, so nobody is typed twice.
+ */
+export const personSchema = z.object({
+  id: z.string().min(1),
+  title: z.enum(TITLES, { error: 'Choose a title' }),
+  firstName: text,
+  middleName: optionalText,
+  lastName: text,
+  formerName: optionalText,
+  gender: z.enum(GENDERS, { error: 'Choose a gender' }),
+  /** ISO date YYYY-MM-DD */
+  dob: isoDate,
+  placeOfBirth: text,
+  nationality: text,
+  occupation: text,
+  ghanaCard,
+  /** Empty means "Without TIN": a GRA TIN form must be filled. */
+  tin: optional(tin),
+  mobile1: phone,
+  mobile2: optional(phone),
+  email,
+  /** Needed for the GRA TIN form, not for Form A or Form 3. */
+  mothersFullName: optionalText,
+  residential: addressSchema,
+  /** "Box Number" from the client template; used when building the postal address. */
+  boxNumber: optionalText,
+  /** "Digital Address (Business)" from the client template; copied to the registered office on import. */
+  businessDigitalAddress: optional(digitalAddress),
+});
+
+export type Person = z.output<typeof personSchema>;
+export type PersonInput = z.input<typeof personSchema>;
+
+export function personLabel(p: { firstName?: string; middleName?: string; lastName?: string } | undefined): string {
+  if (!p) return '';
+  return [p.firstName, p.middleName, p.lastName].filter(Boolean).join(' ');
+}
+
+=== FILE: src/schema/business.ts ===
+import { z } from 'zod';
+import { addressSchema, postalAddressSchema } from './address';
+import { count, email, money, optional, optionalText, phone } from './common';
+
+/** Sector tick-boxes shared by Form A and Form 3 (page 1 of each). */
+export const SECTORS = [
+  'Agriculture',
+  'Banking and Finance',
+  'Commerce/ Trading',
+  'Construction',
+  'Education',
+  'Entertainment',
+  'Estate/Housing',
+  'Fashion/Beautification',
+  'Food Industry',
+  'Health Care',
+  'Hospitality',
+  'Insurance',
+  'Legal',
+  'Manufacturing',
+  'Media',
+  'Oil and Gas',
+  'Pharmaceutical',
+  'Quarry / Mining',
+  'Refinery of Minerals',
+  'Sanitation',
+  'Securities/Brokers',
+  'Security',
+  'Shipping & Port',
+  'Telecom/ICT',
+  'Tourism',
+  'Transport/Aerospace',
+  'Utilities',
+  'Others',
+] as const;
+
+/** ISIC class codes are 4 digits (the forms allow up to 3). */
+export const isicCode = z.string().trim().regex(/^\d{4}$/, 'ISIC code is 4 digits');
+
+export const BOP_CHOICES = ['now', 'later', 'have'] as const; // Apply now / Apply later / Already have
+
+export const contactSchema = z.object(
+  {
+    email,
+    mobile1: phone,
+    mobile2: optional(phone),
+    /** Marked * on the forms but the instructions only require one mobile and an email; confirm in Phase 2. */
+    phone1: optional(phone),
+    phone2: optional(phone),
+    website: optionalText,
+    fax: optionalText,
+  },
+  { error: 'Required' },
+);
+
+/** Fields common to Form A (sole proprietor) and Form 3 (company). */
+export const businessCommonShape = {
+  sectors: z.array(z.enum(SECTORS), { error: 'Pick at least one sector' }).min(1, 'Pick at least one sector'),
+  otherSector: optionalText,
+  isicCodes: z.array(isicCode).max(3, 'At most 3 ISIC codes'),
+  /** Used when the ISIC code cannot be determined. */
+  activityDescription: optionalText,
+  registeredOffice: addressSchema,
+  principalSameAsRegistered: z.boolean({ error: 'Required' }),
+  principalPlace: addressSchema.optional(),
+  postal: postalAddressSchema.optional(),
+  contact: contactSchema,
+  revenueEnvisaged: money,
+  employeesEnvisaged: count,
+  bop: z.enum(BOP_CHOICES, { error: 'Choose a BOP option' }),
+  bopReference: optionalText,
+};
+
+=== FILE: src/schema/registration.ts ===
+import { z } from 'zod';
+import { addressSchema } from './address';
+import { count, isoDate, money, optional, optionalText, phone, text, tin } from './common';
+import { businessCommonShape } from './business';
+
+/** Limits for now; more than this needs the ORC's supplementary sheets (not generated yet). */
+export const MAX_DIRECTORS = 2;
+export const MAX_SUBSCRIBERS = 2;
+
+export const OWNERSHIP = ['Owner Occupied', 'Rented', 'Free Use'] as const;
+
+/** Form A: Registration of Business Name, Sole Proprietorship. */
+export const soleProprietorshipSchema = z.object({
+  kind: z.literal('sole'),
+  businessName: text,
+  /** "Date of Commencement" */
+  commencementDate: isoDate,
+  proprietorId: z.string({ error: 'Choose the proprietor' }).min(1, 'Choose the proprietor'),
+  ownership: z.enum(OWNERSHIP, { error: 'Choose ownership of premises' }),
+  /** Only asked when ownership is "Owner Occupied". */
+  partRented: z.boolean().optional(),
+  landlordName: optionalText,
+  ...businessCommonShape,
+});
+
+/** Form 3: Application to register a company with shares. */
+export const companySchema = z.object({
+  kind: z.literal('company'),
+  companyType: z.literal('shares'),
+  companyName: text,
+  /** The "Ending" tick-box (LTD etc.). Options get fixed after Phase 2 reads page 1. */
+  ending: text,
+  constitution: z.enum(['standard', 'registered'], { error: 'Choose a constitution' }),
+  /** "Presented By": name and TIN of whoever submits to the Registrar (you, usually). */
+  presentedBy: z.object({ name: text, tin: optional(tin) }, { error: 'Required' }),
+  directorIds: z
+    .array(z.string().min(1))
+    .min(2, 'A company needs at least two directors')
+    .max(MAX_DIRECTORS, `At most ${MAX_DIRECTORS} directors supported for now`),
+  secretaryId: z.string({ error: 'Choose the company secretary' }).min(1, 'Choose the company secretary'),
+  subscribers: z
+    .array(
+      z.object({
+        personId: z.string().min(1),
+        sharesToTake: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+        considerationCash: money,
+      }),
+    )
+    .min(1, 'At least one subscriber')
+    .max(MAX_SUBSCRIBERS, `At most ${MAX_SUBSCRIBERS} subscribers supported for now`),
+  auditor: z.object(
+    {
+      firmName: text,
+      tin: optional(tin),
+      mobile: phone,
+      address: addressSchema,
+    },
+    { error: 'Required' },
+  ),
+  shares: z.object(
+    {
+      authorisedEquity: z.number({ error: 'Enter a number' }).int().positive('Must be at least 1'),
+      authorisedPreference: count.optional(),
+      /** GHS */
+      statedCapital: money,
+    },
+    { error: 'Required' },
+  ),
+  ...businessCommonShape,
+});
+
+export const registrationSchema = z.discriminatedUnion('kind', [soleProprietorshipSchema, companySchema]);
+
+export type SoleProprietorship = z.output<typeof soleProprietorshipSchema>;
+export type Company = z.output<typeof companySchema>;
+export type Registration = z.output<typeof registrationSchema>;
+export type RegistrationInput = z.input<typeof registrationSchema>;
+export type RegistrationKind = Registration['kind'];
+
+=== FILE: src/schema/index.ts ===
+export * from './common';
+export * from './address';
+export * from './person';
+export * from './business';
+export * from './registration';
+
+=== FILE: src/domain/client.ts ===
+import type { DeepPartial } from '../lib/types';
+import type { PersonInput } from '../schema/person';
+import type { RegistrationInput, RegistrationKind } from '../schema/registration';
+
+/** Manual progress marker. "Ready to print" is computed live by checkReadiness, never stored. */
+export type ClientStatus = 'draft' | 'printed' | 'filed';
+
+/** People are stored half-filled while you collect details; strict validation happens in checkReadiness. */
+export type PersonDraft = DeepPartial<PersonInput> & { id: string };
+
+/** One client engagement: the people involved plus the registration they are applying for. */
+export interface ClientDoc {
+  id: string;
+  /** Free label shown in the list, e.g. the intended business name. */
+  label: string;
+  kind: RegistrationKind;
+  status: ClientStatus;
+  people: PersonDraft[];
+  registration: DeepPartial<RegistrationInput>;
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+=== FILE: src/domain/readiness.ts ===
+import type { z, ZodError } from 'zod';
+import { ageOn, isRealDate } from '../lib/format';
+import type { DeepPartial } from '../lib/types';
+import { personLabel, personSchema } from '../schema/person';
+import { registrationSchema } from '../schema/registration';
+import type { companySchema, soleProprietorshipSchema } from '../schema/registration';
+import type { ClientDoc, PersonDraft } from './client';
+
+export interface Issue {
+  /** Dotted path, e.g. "people[0].residential.city" or "registration.businessName". */
+  path: string;
+  message: string;
+  /** Human label for the owner of the problem, e.g. "Director 1: Ama Mensah". */
+  who?: string;
+}
+
+export interface Readiness {
+  ready: boolean;
+  errors: Issue[];
+  warnings: Issue[];
+}
+
+type AnyRegistrationDraft = DeepPartial<z.input<typeof soleProprietorshipSchema>> &
+  DeepPartial<z.input<typeof companySchema>>;
+
+const friendly = (m: string) => (m.startsWith('Invalid input') ? 'Required' : m);
+
+function fromZod(prefix: string, err: ZodError, who?: string): Issue[] {
+  return err.issues.map((i) => ({
+    path: [prefix, ...i.path.map(String)].join('.').replace(/\.(\d+)(?=\.|$)/g, '[$1]'),
+    message: friendly(i.message),
+    ...(who ? { who } : {}),
+  }));
+}
+
+/** Everything referenced by the registration, with the role label(s) each person plays. */
+function collectRoles(doc: ClientDoc, reg: AnyRegistrationDraft): Map<string, string[]> {
+  const roles = new Map<string, string[]>();
+  const add = (id: string | undefined, role: string) => {
+    if (!id) return;
+    roles.set(id, [...(roles.get(id) ?? []), role]);
+  };
+  if (doc.kind === 'sole') {
+    add(reg.proprietorId, 'Proprietor');
+  } else {
+    (reg.directorIds ?? []).forEach((id, i) => add(id, `Director ${i + 1}`));
+    add(reg.secretaryId, 'Secretary');
+    (reg.subscribers ?? []).forEach((s, i) => add(s?.personId, `Subscriber ${i + 1}`));
+  }
+  return roles;
+}
+
+/**
+ * Strict check of a client draft: is every field the forms mark mandatory present and valid?
+ * Errors block printing; warnings are things worth a second look.
+ */
+export function checkReadiness(doc: ClientDoc): Readiness {
+  const errors: Issue[] = [];
+  const warnings: Issue[] = [];
+  const reg = doc.registration as AnyRegistrationDraft;
+  const byId = new Map<string, PersonDraft>(doc.people.map((p) => [p.id, p]));
+  const roles = collectRoles(doc, reg);
+
+  // 1. Registration fields
+  const parsed = registrationSchema.safeParse({ ...doc.registration, kind: doc.kind });
+  if (!parsed.success) errors.push(...fromZod('registration', parsed.error));
+
+  // 2. Every referenced person exists and is complete
+  const adultRoles = (r: string[]) => r.some((x) => /^(Proprietor|Director|Subscriber)/.test(x));
+  for (const [id, roleList] of roles) {
+    const person = byId.get(id);
+    const who = `${roleList.join(' + ')}${person ? `: ${personLabel(person)}` : ''}`;
+    if (!person) {
+      errors.push({ path: 'registration', message: 'References a person who no longer exists', who });
+      continue;
+    }
+    const idx = doc.people.findIndex((p) => p.id === id);
+    const res = personSchema.safeParse(person);
+    if (!res.success) errors.push(...fromZod(`people[${idx}]`, res.error, who));
+
+    if (person.dob && isRealDate(person.dob) && adultRoles(roleList) && ageOn(person.dob) < 18) {
+      errors.push({ path: `people[${idx}].dob`, message: 'Must be 18 or older', who });
+    }
+    if (!person.tin) {
+      warnings.push({
+        path: `people[${idx}].tin`,
+        message: 'No TIN: a GRA TIN form must be filled and attached',
+        who,
+      });
+      if (!person.mothersFullName) {
+        warnings.push({
+          path: `people[${idx}].mothersFullName`,
+          message: "Mother's full name is needed for the TIN form",
+          who,
+        });
+      }
+    }
+  }
+
+  // 3. Cross-field rules
+  if (reg.principalSameAsRegistered === false && !reg.principalPlace) {
+    errors.push({ path: 'registration.principalPlace', message: 'Required when different from the registered office' });
+  }
+  if (reg.sectors?.includes('Others') && !reg.otherSector) {
+    errors.push({ path: 'registration.otherSector', message: 'Specify the sector for "Others"' });
+  }
+  if ((reg.isicCodes?.length ?? 0) === 0 && !reg.activityDescription) {
+    errors.push({
+      path: 'registration.isicCodes',
+      message: 'Give at least one ISIC code, or describe the business activities',
+    });
+  }
+  if (doc.kind === 'sole' && reg.ownership === 'Owner Occupied' && reg.partRented && !reg.landlordName) {
+    errors.push({ path: 'registration.landlordName', message: 'Landlord details needed when part of the premises is rented' });
+  }
+
+  if (doc.kind === 'company') {
+    const dirs = reg.directorIds ?? [];
+    if (new Set(dirs).size !== dirs.length) {
+      errors.push({ path: 'registration.directorIds', message: 'The same person is listed as director twice' });
+    }
+    const subs = reg.subscribers ?? [];
+    const totalShares = subs.reduce((n, s) => n + (s?.sharesToTake ?? 0), 0);
+    const totalCash = subs.reduce((n, s) => n + (s?.considerationCash ?? 0), 0);
+    const authorised = reg.shares?.authorisedEquity;
+    const capital = reg.shares?.statedCapital;
+    if (authorised !== undefined && totalShares > authorised) {
+      errors.push({
+        path: 'registration.subscribers',
+        message: `Subscribers take ${totalShares} shares but only ${authorised} are authorised`,
+      });
+    }
+    if (capital !== undefined && totalCash > capital) {
+      errors.push({
+        path: 'registration.subscribers',
+        message: `Cash consideration (${totalCash}) exceeds stated capital (${capital})`,
+      });
+    }
+    warnings.push({
+      path: 'registration.directorIds',
+      message: 'Confirm at least one director is resident in Ghana (Act 992)',
+    });
+  }
+
+  // 4. People added but not used
+  doc.people.forEach((p, i) => {
+    if (!roles.has(p.id)) {
+      warnings.push({
+        path: `people[${i}]`,
+        message: 'Not assigned to any role, so not on any form',
+        who: personLabel(p) || `Person ${i + 1}`,
+      });
+    }
+  });
+
+  return { ready: errors.length === 0, errors, warnings };
+}
+
+=== FILE: src/db/db.ts ===
+import Dexie, { type EntityTable } from 'dexie';
+import type { ClientDoc } from '../domain/client';
+
+export interface SettingRow {
+  key: string;
+  value: unknown;
+}
+
+/**
+ * All data lives in this browser's IndexedDB: nothing is sent anywhere.
+ * That is deliberate (Ghana Card numbers and TINs), but it means clearing site data
+ * deletes everything, so use the backup export regularly.
+ */
+export class AppDB extends Dexie {
+  clients!: EntityTable<ClientDoc, 'id'>;
+  /** Phase 2 stores per-form print offsets here. */
+  settings!: EntityTable<SettingRow, 'key'>;
+
+  constructor(name = 'bizreg-filler') {
+    super(name);
+    this.version(1).stores({
+      clients: 'id, kind, status, updatedAt',
+      settings: 'key',
+    });
+  }
+}
+
+export const db = new AppDB();
+
+=== FILE: src/db/clients.ts ===
+import type { ClientDoc, PersonDraft } from '../domain/client';
+import { mergeDeep } from '../lib/merge';
+import type { DeepPartial } from '../lib/types';
+import type { PersonInput } from '../schema/person';
+import type { RegistrationInput, RegistrationKind } from '../schema/registration';
+import { db } from './db';
+
+const newId = () => crypto.randomUUID();
+
+async function mutate(id: string, fn: (doc: ClientDoc) => ClientDoc): Promise<ClientDoc> {
+  return db.transaction('rw', db.clients, async () => {
+    const doc = await db.clients.get(id);
+    if (!doc) throw new Error(`Client ${id} not found`);
+    const next = { ...fn(doc), updatedAt: Date.now() };
+    await db.clients.put(next);
+    return next;
+  });
+}
+
+export async function createClient(kind: RegistrationKind, label: string): Promise<ClientDoc> {
+  const now = Date.now();
+  const doc: ClientDoc = {
+    id: newId(),
+    label: label.trim() || (kind === 'sole' ? 'New sole proprietorship' : 'New company'),
+    kind,
+    status: 'draft',
+    people: [],
+    registration: { kind } as DeepPartial<RegistrationInput>,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.clients.add(doc);
+  return doc;
+}
+
+export const getClient = (id: string) => db.clients.get(id);
+
+export const listClients = () => db.clients.orderBy('updatedAt').reverse().toArray();
+
+export const deleteClient = (id: string) => db.clients.delete(id);
+
+export const patchClient = (id: string, patch: Partial<Pick<ClientDoc, 'label' | 'status' | 'notes'>>) =>
+  mutate(id, (doc) => ({ ...doc, ...patch }));
+
+export const updateRegistration = (id: string, patch: DeepPartial<RegistrationInput>) =>
+  mutate(id, (doc) => ({ ...doc, registration: mergeDeep(doc.registration, patch) }));
+
+export async function addPerson(clientId: string, seed: DeepPartial<PersonInput> = {}): Promise<PersonDraft> {
+  const person: PersonDraft = { nationality: 'Ghanaian', ...seed, id: newId() };
+  await mutate(clientId, (doc) => ({ ...doc, people: [...doc.people, person] }));
+  return person;
+}
+
+export const updatePerson = (clientId: string, personId: string, patch: DeepPartial<PersonInput>) =>
+  mutate(clientId, (doc) => ({
+    ...doc,
+    people: doc.people.map((p) => (p.id === personId ? { ...mergeDeep(p, patch), id: personId } : p)),
+  }));
+
+/** Remove a person and clear every role that pointed at them, so no form references a ghost. */
+export const removePerson = (clientId: string, personId: string) =>
+  mutate(clientId, (doc) => {
+    const r = { ...doc.registration } as Record<string, unknown>;
+    if (r.proprietorId === personId) delete r.proprietorId;
+    if (r.secretaryId === personId) delete r.secretaryId;
+    if (Array.isArray(r.directorIds)) r.directorIds = r.directorIds.filter((id) => id !== personId);
+    if (Array.isArray(r.subscribers)) {
+      r.subscribers = r.subscribers.filter((s: { personId?: string }) => s?.personId !== personId);
+    }
+    return {
+      ...doc,
+      people: doc.people.filter((p) => p.id !== personId),
+      registration: r as DeepPartial<RegistrationInput>,
+    };
+  });
+
+=== FILE: src/db/backup.ts ===
+import { z } from 'zod';
+import type { ClientDoc } from '../domain/client';
+import { db } from './db';
+
+const BACKUP_VERSION = 1;
+
+const backupSchema = z.object({
+  app: z.literal('bizreg-filler'),
+  version: z.literal(BACKUP_VERSION),
+  exportedAt: z.number(),
+  clients: z.array(
+    z.looseObject({
+      id: z.string().min(1),
+      label: z.string(),
+      kind: z.enum(['sole', 'company']),
+      status: z.enum(['draft', 'printed', 'filed']),
+      people: z.array(z.looseObject({ id: z.string().min(1) })),
+      registration: z.looseObject({}),
+      createdAt: z.number(),
+      updatedAt: z.number(),
+    }),
+  ),
+});
+
+/** Whole database as a JSON string. Contains personal data: store the file somewhere safe. */
+export async function exportBackup(): Promise<string> {
+  const clients = await db.clients.toArray();
+  return JSON.stringify({ app: 'bizreg-filler', version: BACKUP_VERSION, exportedAt: Date.now(), clients }, null, 2);
+}
+
+export interface ImportResult {
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
+/**
+ * Restore from a backup string.
+ * - "merge": keep whichever copy of each client was edited last.
+ * - "replace": wipe the database first.
+ */
+export async function importBackup(json: string, mode: 'merge' | 'replace'): Promise<ImportResult> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    throw new Error('That file is not valid JSON');
+  }
+  const parsed = backupSchema.safeParse(raw);
+  if (!parsed.success) throw new Error('That file is not a BizReg Filler backup');
+  const incoming = parsed.data.clients as unknown as ClientDoc[];
+
+  return db.transaction('rw', db.clients, async () => {
+    if (mode === 'replace') {
+      await db.clients.clear();
+      await db.clients.bulkAdd(incoming);
+      return { added: incoming.length, updated: 0, skipped: 0 };
+    }
+    const existing = await db.clients.bulkGet(incoming.map((c) => c.id));
+    const result: ImportResult = { added: 0, updated: 0, skipped: 0 };
+    const toPut: ClientDoc[] = [];
+    incoming.forEach((c, i) => {
+      const cur = existing[i];
+      if (!cur) {
+        result.added++;
+        toPut.push(c);
+      } else if (c.updatedAt > cur.updatedAt) {
+        result.updated++;
+        toPut.push(c);
+      } else {
+        result.skipped++;
+      }
+    });
+    await db.clients.bulkPut(toPut);
+    return result;
+  });
+}
+
+=== FILE: src/test/setup.ts ===
+import 'fake-indexeddb/auto';
+
+=== FILE: src/test/fixtures.ts ===
+import type { ClientDoc, PersonDraft } from '../domain/client';
+import type { DeepPartial } from '../lib/types';
+import type { RegistrationInput } from '../schema/registration';
+
+export const address = {
+  houseNo: 'H/NO 12',
+  landmark: 'Near the market',
+  streetName: 'Liberation Road',
+  city: 'Takoradi',
+  district: 'Sekondi-Takoradi',
+  region: 'Western' as const,
+  digitalAddress: 'WS-143-6447',
+};
+
+export function person(id: string, over: Partial<PersonDraft> = {}): PersonDraft {
+  return {
+    id,
+    title: 'Mr',
+    firstName: 'Kofi',
+    lastName: 'Mensah',
+    gender: 'Male',
+    dob: '1990-05-14',
+    placeOfBirth: 'Takoradi',
+    nationality: 'Ghanaian',
+    occupation: 'Trader',
+    ghanaCard: 'GHA-123456789-0',
+    tin: 'GHA-123456789-0',
+    mobile1: '0244123456',
+    email: 'kofi@example.com',
+    residential: address,
+    ...over,
+  };
+}
+
+const businessBits = {
+  sectors: ['Food Industry' as const],
+  isicCodes: ['1079'],
+  registeredOffice: address,
+  principalSameAsRegistered: true,
+  contact: { email: 'biz@example.com', mobile1: '0244123456' },
+  revenueEnvisaged: 50000,
+  employeesEnvisaged: 3,
+  bop: 'later' as const,
+};
+
+export function soleClient(): ClientDoc {
+  const registration: DeepPartial<RegistrationInput> = {
+    kind: 'sole',
+    businessName: 'Kofi Fresh Foods',
+    commencementDate: '2026-12-01',
+    proprietorId: 'p1',
+    ownership: 'Rented',
+    ...businessBits,
+  };
+  return {
+    id: 'c-sole',
+    label: 'Kofi Fresh Foods',
+    kind: 'sole',
+    status: 'draft',
+    people: [person('p1')],
+    registration,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+export function companyClient(): ClientDoc {
+  const registration: DeepPartial<RegistrationInput> = {
+    kind: 'company',
+    companyType: 'shares',
+    companyName: 'Fresh Foods Ghana',
+    ending: 'LTD',
+    constitution: 'standard',
+    presentedBy: { name: 'Jai', tin: 'GHA-999999999-9' },
+    directorIds: ['p1', 'p2'],
+    secretaryId: 'p2',
+    subscribers: [
+      { personId: 'p1', sharesToTake: 500, considerationCash: 500 },
+      { personId: 'p2', sharesToTake: 500, considerationCash: 500 },
+    ],
+    auditor: { firmName: 'Audit & Co', mobile: '0201234567', address },
+    shares: { authorisedEquity: 1000, statedCapital: 1000 },
+    ...businessBits,
+  };
+  return {
+    id: 'c-co',
+    label: 'Fresh Foods Ghana',
+    kind: 'company',
+    status: 'draft',
+    people: [person('p1'), person('p2', { firstName: 'Ama', gender: 'Female', title: 'Mrs', ghanaCard: 'GHA-987654321-1', tin: 'GHA-987654321-1' })],
+    registration,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+=== FILE: src/schema/common.test.ts ===
+import { describe, expect, it } from 'vitest';
+import {
+  digitalAddress,
+  ghanaCard,
+  normalizeDigitalAddress,
+  normalizeGhanaCard,
+  normalizePhone,
+  optional,
+  phone,
+  tin,
+} from './common';
+
+describe('normalisers', () => {
+  it('formats Ghana Card numbers', () => {
+    expect(normalizeGhanaCard('gha 123456789 0')).toBe('GHA-123456789-0');
+    expect(normalizeGhanaCard('GHA-123456789-0')).toBe('GHA-123456789-0');
+  });
+  it('turns international and 9-digit phones into 10-digit local form', () => {
+    expect(normalizePhone('+233 24 412 3456')).toBe('0244123456');
+    expect(normalizePhone('244123456')).toBe('0244123456');
+    expect(normalizePhone('024-412-3456')).toBe('0244123456');
+  });
+  it('formats digital addresses with 3- and 4-digit middles', () => {
+    expect(normalizeDigitalAddress('ga1436447')).toBe('GA-143-6447');
+    expect(normalizeDigitalAddress('ws 1234 5678')).toBe('WS-1234-5678');
+  });
+});
+
+describe('validators', () => {
+  it('accepts and canonicalises a Ghana Card', () => {
+    expect(ghanaCard.parse(' gha123456789 0 ')).toBe('GHA-123456789-0');
+  });
+  it('rejects a short Ghana Card with a helpful message', () => {
+    const r = ghanaCard.safeParse('GHA-12345-0');
+    expect(r.success).toBe(false);
+    expect(r.error?.issues[0]?.message).toMatch(/Ghana Card must look like/);
+  });
+  it('validates phones and digital addresses', () => {
+    expect(phone.parse('+233244123456')).toBe('0244123456');
+    expect(phone.safeParse('12345').success).toBe(false);
+    expect(digitalAddress.safeParse('nonsense').success).toBe(false);
+  });
+  it('accepts a Ghana Card or legacy alphanumeric TIN, rejects junk', () => {
+    expect(tin.parse('gha123456789 0')).toBe('GHA-123456789-0');
+    expect(tin.parse('p0012345678')).toBe('P0012345678');
+    expect(tin.safeParse('12').success).toBe(false);
+  });
+  it('optional(): empty string means not provided, bad value still errors', () => {
+    const optPhone = optional(phone);
+    expect(optPhone.parse('')).toBeUndefined();
+    expect(optPhone.parse(undefined)).toBeUndefined();
+    expect(optPhone.parse('0244123456')).toBe('0244123456');
+    const bad = optPhone.safeParse('123');
+    expect(bad.success).toBe(false);
+    expect(bad.error?.issues[0]?.message).toMatch(/10 digits/);
+  });
+});
+
+=== FILE: src/lib/lib.test.ts ===
+import { describe, expect, it } from 'vitest';
+import { ageOn, dateParts, isRealDate, toBlock, toBoxes } from './format';
+import { mergeDeep } from './merge';
+import { splitFullName } from './names';
+
+describe('splitFullName', () => {
+  it('splits two and three part names', () => {
+    expect(splitFullName('Kofi Mensah')).toMatchObject({ firstName: 'Kofi', lastName: 'Mensah', needsReview: false });
+    const r = splitFullName('Kwame Asante Mensah');
+    expect(r).toMatchObject({ firstName: 'Kwame', middleName: 'Asante', lastName: 'Mensah', needsReview: true });
+  });
+  it('joins multiple middle names', () => {
+    expect(splitFullName('Ama Efua Akua Boateng').middleName).toBe('Efua Akua');
+  });
+  it('strips titles and handles "Last, First"', () => {
+    expect(splitFullName('Dr. Ama Boateng')).toMatchObject({ title: 'Dr', firstName: 'Ama', lastName: 'Boateng' });
+    expect(splitFullName('Mensah, Kwame Asante')).toMatchObject({ firstName: 'Kwame', middleName: 'Asante', lastName: 'Mensah' });
+  });
+  it('does not eat a lone token that looks like a title', () => {
+    expect(splitFullName('Miss').firstName).toBe('Miss');
+  });
+  it('copes with empty input and extra spaces', () => {
+    expect(splitFullName('')).toMatchObject({ firstName: '', lastName: '' });
+    expect(splitFullName('  Kofi   Mensah ').firstName).toBe('Kofi');
+  });
+});
+
+describe('format', () => {
+  it('uppercases and collapses spaces', () => {
+    expect(toBlock('  kofi   mensah ')).toBe('KOFI MENSAH');
+    expect(toBlock(undefined)).toBe('');
+  });
+  it('validates real dates', () => {
+    expect(isRealDate('2024-02-29')).toBe(true);
+    expect(isRealDate('2025-02-29')).toBe(false);
+    expect(isRealDate('2025-13-01')).toBe(false);
+  });
+  it('splits dates for the DD MM YYYY boxes', () => {
+    expect(dateParts('1990-05-04').boxes).toEqual(['0', '4', '0', '5', '1', '9', '9', '0']);
+  });
+  it('computes age around the birthday', () => {
+    const on = new Date(Date.UTC(2026, 4, 14));
+    expect(ageOn('2008-05-14', on)).toBe(18);
+    expect(ageOn('2008-05-15', on)).toBe(17);
+  });
+  it('spreads text over boxes', () => {
+    expect(toBoxes('AB', 4)).toEqual(['A', 'B', '', '']);
+    expect(toBoxes('ABCDE', 3)).toEqual(['A', 'B', 'C']);
+  });
+});
+
+describe('mergeDeep', () => {
+  it('merges nested objects, replaces arrays, deletes on undefined', () => {
+    const base = { a: { x: 1, y: 2 }, list: [1, 2], keep: 'k' };
+    const out = mergeDeep(base, { a: { y: 3 }, list: [9], keep: undefined });
+    expect(out).toEqual({ a: { x: 1, y: 3 }, list: [9] });
+    expect(base.a.y).toBe(2); // input untouched
+  });
+});
+
+=== FILE: src/domain/readiness.test.ts ===
+import { describe, expect, it } from 'vitest';
+import { companyClient, person, soleClient } from '../test/fixtures';
+import { checkReadiness } from './readiness';
+
+describe('checkReadiness: sole proprietorship', () => {
+  it('passes a complete client', () => {
+    const r = checkReadiness(soleClient());
+    expect(r.errors).toEqual([]);
+    expect(r.ready).toBe(true);
+  });
+
+  it('reports a missing proprietor field with a path and a plain message', () => {
+    const c = soleClient();
+    delete c.people[0]!.placeOfBirth;
+    const r = checkReadiness(c);
+    expect(r.ready).toBe(false);
+    expect(r.errors).toContainEqual(
+      expect.objectContaining({ path: 'people[0].placeOfBirth', message: 'Required', who: 'Proprietor: Kofi Mensah' }),
+    );
+  });
+
+  it('reports missing registration fields', () => {
+    const c = soleClient();
+    delete (c.registration as Record<string, unknown>).businessName;
+    expect(checkReadiness(c).errors.map((e) => e.path)).toContain('registration.businessName');
+  });
+
+  it('flags a proprietor under 18', () => {
+    const c = soleClient();
+    c.people[0]!.dob = '2015-01-01';
+    expect(checkReadiness(c).errors).toContainEqual(expect.objectContaining({ message: 'Must be 18 or older' }));
+  });
+
+  it('warns about a missing TIN and a missing mother\'s name, without blocking', () => {
+    const c = soleClient();
+    delete c.people[0]!.tin;
+    const r = checkReadiness(c);
+    expect(r.ready).toBe(true);
+    expect(r.warnings.map((w) => w.message)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/GRA TIN form/), expect.stringMatching(/Mother's full name/)]),
+    );
+  });
+
+  it('requires a principal place when it differs from the registered office', () => {
+    const c = soleClient();
+    (c.registration as Record<string, unknown>).principalSameAsRegistered = false;
+    expect(checkReadiness(c).errors.map((e) => e.path)).toContain('registration.principalPlace');
+  });
+
+  it('requires an ISIC code or a description', () => {
+    const c = soleClient();
+    (c.registration as Record<string, unknown>).isicCodes = [];
+    expect(checkReadiness(c).errors.map((e) => e.path)).toContain('registration.isicCodes');
+    (c.registration as Record<string, unknown>).activityDescription = 'Sells fresh produce';
+    expect(checkReadiness(c).errors.map((e) => e.path)).not.toContain('registration.isicCodes');
+  });
+
+  it('flags a proprietor id that points at nobody', () => {
+    const c = soleClient();
+    c.people = [];
+    expect(checkReadiness(c).errors).toContainEqual(expect.objectContaining({ message: expect.stringMatching(/no longer exists/) }));
+  });
+});
+
+describe('checkReadiness: company', () => {
+  it('passes a complete company and always reminds about Ghana residency', () => {
+    const r = checkReadiness(companyClient());
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => w.message).join(' ')).toMatch(/resident in Ghana/);
+  });
+
+  it('rejects the same director twice', () => {
+    const c = companyClient();
+    (c.registration as Record<string, unknown>).directorIds = ['p1', 'p1'];
+    expect(checkReadiness(c).errors.map((e) => e.message)).toContain('The same person is listed as director twice');
+  });
+
+  it('rejects a third director with the supplementary-sheet message', () => {
+    const c = companyClient();
+    c.people.push(person('p3'));
+    (c.registration as Record<string, unknown>).directorIds = ['p1', 'p2', 'p3'];
+    expect(checkReadiness(c).errors.map((e) => e.message).join(' ')).toMatch(/At most 2 directors/);
+  });
+
+  it('checks subscriber shares against authorised shares and stated capital', () => {
+    const c = companyClient();
+    (c.registration as { shares: { authorisedEquity: number; statedCapital: number } }).shares = {
+      authorisedEquity: 600,
+      statedCapital: 800,
+    };
+    const msgs = checkReadiness(c).errors.map((e) => e.message).join(' | ');
+    expect(msgs).toMatch(/take 1000 shares but only 600/);
+    expect(msgs).toMatch(/exceeds stated capital \(800\)/);
+  });
+
+  it('warns about people with no role', () => {
+    const c = companyClient();
+    c.people.push(person('p9', { firstName: 'Spare' }));
+    expect(checkReadiness(c).warnings).toContainEqual(expect.objectContaining({ message: expect.stringMatching(/Not assigned/) }));
+  });
+});
+
+=== FILE: src/db/db.test.ts ===
+import { beforeEach, describe, expect, it } from 'vitest';
+import { addPerson, createClient, getClient, listClients, patchClient, removePerson, updatePerson, updateRegistration } from './clients';
+import { exportBackup, importBackup } from './backup';
+import { db } from './db';
+
+beforeEach(async () => {
+  await db.clients.clear();
+});
+
+describe('client repository', () => {
+  it('creates a client with a typed blank registration', async () => {
+    const c = await createClient('company', '  Fresh Foods  ');
+    expect(c).toMatchObject({ kind: 'company', label: 'Fresh Foods', status: 'draft', people: [] });
+    expect(await getClient(c.id)).toBeDefined();
+  });
+
+  it('adds and deep-updates a person without losing sibling fields', async () => {
+    const c = await createClient('sole', 'x');
+    const p = await addPerson(c.id, { firstName: 'Kofi', residential: { city: 'Accra', region: 'Greater Accra' } });
+    expect(p.nationality).toBe('Ghanaian');
+    await updatePerson(c.id, p.id, { residential: { district: 'Ayawaso' } });
+    const doc = await getClient(c.id);
+    expect(doc!.people[0]).toMatchObject({
+      firstName: 'Kofi',
+      residential: { city: 'Accra', region: 'Greater Accra', district: 'Ayawaso' },
+    });
+  });
+
+  it('removing a person clears every role that pointed at them', async () => {
+    const c = await createClient('company', 'x');
+    const a = await addPerson(c.id);
+    const b = await addPerson(c.id);
+    await updateRegistration(c.id, {
+      directorIds: [a.id, b.id],
+      secretaryId: a.id,
+      subscribers: [
+        { personId: a.id, sharesToTake: 1, considerationCash: 1 },
+        { personId: b.id, sharesToTake: 1, considerationCash: 1 },
+      ],
+    });
+    await removePerson(c.id, a.id);
+    const reg = (await getClient(c.id))!.registration as Record<string, unknown>;
+    expect(reg.directorIds).toEqual([b.id]);
+    expect(reg.secretaryId).toBeUndefined();
+    expect(reg.subscribers).toEqual([{ personId: b.id, sharesToTake: 1, considerationCash: 1 }]);
+  });
+
+  it('lists most recently edited first and bumps updatedAt on edit', async () => {
+    const first = await createClient('sole', 'first');
+    await new Promise((r) => setTimeout(r, 5));
+    await createClient('sole', 'second');
+    await new Promise((r) => setTimeout(r, 5));
+    await patchClient(first.id, { status: 'printed' });
+    expect((await listClients()).map((c) => c.label)).toEqual(['first', 'second']);
+  });
+});
+
+describe('backup', () => {
+  it('round-trips through replace', async () => {
+    const c = await createClient('sole', 'Kofi');
+    await addPerson(c.id, { firstName: 'Kofi' });
+    const json = await exportBackup();
+    await db.clients.clear();
+    const r = await importBackup(json, 'replace');
+    expect(r.added).toBe(1);
+    expect((await getClient(c.id))!.people[0]).toMatchObject({ firstName: 'Kofi' });
+  });
+
+  it('merge keeps the newer copy and skips the older', async () => {
+    const c = await createClient('sole', 'old name');
+    const json = await exportBackup(); // snapshot of "old name"
+    await patchClient(c.id, { label: 'newer name' });
+    const r = await importBackup(json, 'merge');
+    expect(r).toEqual({ added: 0, updated: 0, skipped: 1 });
+    expect((await getClient(c.id))!.label).toBe('newer name');
+  });
+
+  it('rejects files that are not backups', async () => {
+    await expect(importBackup('not json', 'merge')).rejects.toThrow(/not valid JSON/);
+    await expect(importBackup('{"hello":1}', 'merge')).rejects.toThrow(/not a BizReg Filler backup/);
+  });
+});
+

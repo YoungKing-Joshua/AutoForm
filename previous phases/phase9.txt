@@ -1,0 +1,2565 @@
+=== FILE: README.md ===
+# BizReg Filler
+
+Fills Ghana ORC registration forms (Form A: sole proprietorship, Form 3: company with shares) from one client record.
+Everything runs in the browser; data is stored locally in IndexedDB.
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # typecheck + production build (PWA)
+```
+
+## Rebuild from a bundled TXT
+
+```bash
+node scripts/split-txt.mjs phase1.txt .
+```
+
+## Blank forms
+
+Copy the ORC PDFs into `public/forms/` with these names (they are not part of the TXT bundles):
+
+```
+public/forms/form-a.pdf    Form A, sole proprietorship
+public/forms/form-3.pdf    Form 3, company with shares
+public/forms/form-26a.pdf  Form 26A, consent to act as director
+public/forms/form-26b.pdf  Form 26B, consent to act as secretary
+public/forms/form-26c.pdf  Form 26C, statutory declaration (director)
+public/forms/bo1.pdf       BO1, beneficial ownership, company declaration
+public/forms/bo2.pdf       BO2, beneficial ownership, natural person
+public/forms/tin.pdf       GRA taxpayer registration form, individual (the fillable PDF; fields are ignored, only the printed form is used)
+```
+
+## Layout
+
+```
+src/schema/              Zod schemas: the single source of truth for client data
+src/lib/                 names, formatting, merge helpers
+src/domain/              ClientDoc type and the readiness (validation) check
+src/db/                  Dexie database, client repository, backup/restore
+src/engine/              the form-filling engine
+  mapping.ts               where each value goes on a PDF (grid / check / text / paragraph)
+  fillPdf.ts               write values onto the blank PDF (A4 fit, merged or overlay)
+  printSettings.ts         paper, offsets, scale (saved per form)
+  gridDetect.ts            finds the printed boxes so clicks snap to them
+  pdfRender.ts             pdf.js helpers for the calibration screen
+  alignmentSheet.ts        one-page printer scale/offset check
+src/forms/               one folder per form: key list + values builder
+src/features/calibrate/  the "Calibrate forms" screen
+public/forms/            blank PDFs and their <form-id>.mapping.json
+```
+
+## How filling works
+
+1. `forms/<form>/values.ts` turns a client record into values: BLOCK-CAPITAL text and true/false ticks, keyed like `proprietor.firstName`.
+2. `public/forms/<form-id>.mapping.json` says where each key goes on the PDF (coordinates in points from the top-left).
+3. `engine/fillPdf.ts` draws the values onto the blank form, scaled to A4. One character per printed box.
+
+## Calibrating a form
+
+Open **Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
+
+## Notes
+
+- Data never leaves the device. Clearing site data deletes it: export a backup regularly.
+- Form limits for now: 2 directors, 2 subscribers (more needs the ORC supplementary sheets).
+
+## Daily use
+
+1. **Import** tab: download the client template (.xlsx), send it to clients, import the filled file. Check the name split, then import. Or add a client by hand on the **Clients** tab.
+2. Open a client: add people, fill the business details (and, for Form 3, the company, directors, secretary, subscribers, auditor and shares), upload each person's signature photo.
+3. **Fill & print**: Preview, check the warnings, Download PDF, print on A4. Use the alignment sheet once per printer to set the shift/scale; it is remembered.
+4. **Export a backup** regularly: it includes clients, signatures and print settings. Clearing browser data erases everything.
+
+## Forms that go with Form 3
+
+The **Fill & print** panel of a company has a form picker (Form 3, 26A, 26B, 26C, BO1, BO2 and the TIN form; sole proprietors get Form A and the TIN form). Forms for directors are printed once per director: 26A and 26C come out as one PDF with one page per director, in the order of Director 1, Director 2. 26B is for the secretary. Set the *Signing place* and *Signing date* in the company details to fill the date lines and "Declared at"; leave them empty to write them by hand. On 26C the printed year "2020" is always covered with the signing year (this year when no date is set).
+
+## Beneficial ownership (BO1 and BO2)
+
+BO1 is printed once and lists every beneficial owner (Natural Person column ticked). BO2 is printed once per owner, as one PDF. Only the form pages print (BO1 pages 1-2, BO2 pages 1-2 per owner); the instruction pages are skipped.
+
+Who is a beneficial owner: subscribers holding at least the company's **threshold** (set in the company details; default 20% of issued shares, confirm this against the Registrar's current rule), plus anyone you mark "Include", minus anyone marked "Do not include" (person card, *Beneficial owner details*). If nobody qualifies, BO1 ticks "no reportable beneficial owners".
+
+Defaults on BO2: service address = residential address; place of work = occupation; ID = Ghana Card, issued in Ghana; date BO became registerable = the signing date; not a PEP; direct shareholding and voting rights = the shareholding percentage; right to appoint directors = yes above 50%; no other securities or control. Change any of these on the person card. The attestation is signed by Director 1 and the secretary.
+
+## GRA TIN form (individual)
+
+Printed once per person **without a TIN** (the sole proprietor; or the directors, secretary and subscribers of a company), as one PDF, two form pages each (the notes pages are skipped). If everyone already has a TIN, Preview says no TIN form is needed.
+
+Open *GRA TIN form details* on the person card for the fields only this form asks (marital status, birth region and district, ID issue and expiry dates, place of issue, category, mother's name override, etc.). Defaults: category Self employed for a sole proprietor and Employee of the company otherwise; National ID (Ghana Card) as ID, issued in Ghana; resident in Ghana; mother's first name = first word and maiden last name = last word of *Mother's full name*; postal address "same as residential" unless a box number is set (a prefix such as "TK 123" goes into the two prefix boxes). A house number longer than 8 characters or without digits is written in *Building name*. A birth country other than Ghana prints N/A for birth region and district. For a sole proprietor the business section is filled from the registration (business name, nature, turnover, employees, address, "registered with RGD: no"). Contact purpose boxes get P (personal).
+
+## What Form 3 does not fill
+
+Corporate secretary (M), corporate subscribers (R), trustees (S, T), the other-place-of-business and register-of-members blocks (G, H), witness (U), beneficial owner (V) and office-use boxes are left blank on purpose. Directors/subscribers beyond two need the ORC supplementary sheets. Emails longer than the 17 printed boxes are cut off and flagged: write the rest by hand.
+
+## Signatures
+
+A signature photo is converted to dark ink on a transparent background and stored only in this browser. It is placed on the dotted lines (Form A: applicant; Form 3: directors, secretary, attestation blocks, subscribers). Untick "Include saved signatures" to sign everything by hand. Signature boxes can be moved in the Calibrate tool like any other field.
+
+=== FILE: src/domain/readiness.ts ===
+import type { z, ZodError } from 'zod';
+import { ageOn, isRealDate } from '../lib/format';
+import type { DeepPartial } from '../lib/types';
+import { addressSchema } from '../schema/address';
+import { personLabel, personSchema } from '../schema/person';
+import { registrationSchema } from '../schema/registration';
+import type { companySchema, soleProprietorshipSchema } from '../schema/registration';
+import type { ClientDoc, PersonDraft } from './client';
+import { tinFormGaps } from './tinForm';
+
+export interface Issue {
+  /** Dotted path, e.g. "people[0].residential.city" or "registration.businessName". */
+  path: string;
+  message: string;
+  /** Human label for the owner of the problem, e.g. "Director 1: Ama Mensah". */
+  who?: string;
+}
+
+export interface Readiness {
+  ready: boolean;
+  errors: Issue[];
+  warnings: Issue[];
+}
+
+type AnyRegistrationDraft = DeepPartial<z.input<typeof soleProprietorshipSchema>> &
+  DeepPartial<z.input<typeof companySchema>>;
+
+const friendly = (m: string) => (m.startsWith('Invalid input') ? 'Required' : m);
+
+function fromZod(prefix: string, err: ZodError, who?: string): Issue[] {
+  return err.issues.map((i) => ({
+    path: [prefix, ...i.path.map(String)].join('.').replace(/\.(\d+)(?=\.|$)/g, '[$1]'),
+    message: friendly(i.message),
+    ...(who ? { who } : {}),
+  }));
+}
+
+/** Everything referenced by the registration, with the role label(s) each person plays. */
+function collectRoles(doc: ClientDoc, reg: AnyRegistrationDraft): Map<string, string[]> {
+  const roles = new Map<string, string[]>();
+  const add = (id: string | undefined, role: string) => {
+    if (!id) return;
+    roles.set(id, [...(roles.get(id) ?? []), role]);
+  };
+  if (doc.kind === 'sole') {
+    add(reg.proprietorId, 'Proprietor');
+  } else {
+    (reg.directorIds ?? []).forEach((id, i) => add(id, `Director ${i + 1}`));
+    add(reg.secretaryId, 'Secretary');
+    (reg.subscribers ?? []).forEach((s, i) => add(s?.personId, `Subscriber ${i + 1}`));
+  }
+  return roles;
+}
+
+/**
+ * Strict check of a client draft: is every field the forms mark mandatory present and valid?
+ * Errors block printing; warnings are things worth a second look.
+ */
+export function checkReadiness(doc: ClientDoc): Readiness {
+  const errors: Issue[] = [];
+  const warnings: Issue[] = [];
+  const reg = doc.registration as AnyRegistrationDraft;
+  const byId = new Map<string, PersonDraft>(doc.people.map((p) => [p.id, p]));
+  const roles = collectRoles(doc, reg);
+
+  // 1. Registration fields
+  const parsed = registrationSchema.safeParse({ ...doc.registration, kind: doc.kind });
+  if (!parsed.success) errors.push(...fromZod('registration', parsed.error));
+
+  // 2. Every referenced person exists and is complete
+  const adultRoles = (r: string[]) => r.some((x) => /^(Proprietor|Director|Subscriber)/.test(x));
+  for (const [id, roleList] of roles) {
+    const person = byId.get(id);
+    const who = `${roleList.join(' + ')}${person ? `: ${personLabel(person)}` : ''}`;
+    if (!person) {
+      errors.push({ path: 'registration', message: 'References a person who no longer exists', who });
+      continue;
+    }
+    const idx = doc.people.findIndex((p) => p.id === id);
+    const res = personSchema.safeParse(person);
+    if (!res.success) errors.push(...fromZod(`people[${idx}]`, res.error, who));
+
+    if (person.dob && isRealDate(person.dob) && adultRoles(roleList) && ageOn(person.dob) < 18) {
+      errors.push({ path: `people[${idx}].dob`, message: 'Must be 18 or older', who });
+    }
+    if (!person.tin) {
+      warnings.push({
+        path: `people[${idx}].tin`,
+        message: 'No TIN: a GRA TIN form must be filled and attached',
+        who,
+      });
+      if (!person.mothersFullName) {
+        warnings.push({
+          path: `people[${idx}].mothersFullName`,
+          message: "Mother's full name is needed for the TIN form",
+          who,
+        });
+      }
+      const gaps = tinFormGaps(person);
+      if (gaps.length) {
+        warnings.push({ path: `people[${idx}].tinForm`, message: `TIN form: still to fill in by hand or on the person card: ${gaps.join(', ')}`, who });
+      }
+    }
+  }
+
+  // 3. Cross-field rules
+  if (reg.principalSameAsRegistered === false && !reg.principalPlace) {
+    errors.push({ path: 'registration.principalPlace', message: 'Required when different from the registered office' });
+  }
+  if (reg.sectors?.includes('Others') && !reg.otherSector) {
+    errors.push({ path: 'registration.otherSector', message: 'Specify the sector for "Others"' });
+  }
+  if ((reg.isicCodes?.length ?? 0) === 0 && !reg.activityDescription) {
+    errors.push({
+      path: 'registration.isicCodes',
+      message: 'Give at least one ISIC code, or describe the business activities',
+    });
+  }
+  if (doc.kind === 'sole' && reg.ownership === 'Owner Occupied' && reg.partRented && !reg.landlordName) {
+    errors.push({ path: 'registration.landlordName', message: 'Landlord details needed when part of the premises is rented' });
+  }
+
+  if (doc.kind === 'company') {
+    const dirs = reg.directorIds ?? [];
+    if (new Set(dirs).size !== dirs.length) {
+      errors.push({ path: 'registration.directorIds', message: 'The same person is listed as director twice' });
+    }
+    const subs = reg.subscribers ?? [];
+    const totalShares = subs.reduce((n, s) => n + (s?.sharesToTake ?? 0), 0);
+    const totalCash = subs.reduce((n, s) => n + (s?.considerationCash ?? 0), 0);
+    const authorised = reg.shares?.authorisedEquity;
+    const capital = reg.shares?.statedCapital;
+    if (authorised !== undefined && totalShares > authorised) {
+      errors.push({
+        path: 'registration.subscribers',
+        message: `Subscribers take ${totalShares} shares but only ${authorised} are authorised`,
+      });
+    }
+    if (capital !== undefined && totalCash > capital) {
+      errors.push({
+        path: 'registration.subscribers',
+        message: `Cash consideration (${totalCash}) exceeds stated capital (${capital})`,
+      });
+    }
+    dirs.forEach((id, n) => {
+      const person = byId.get(id);
+      if (!person) return;
+      const idx = doc.people.findIndex((p) => p.id === id);
+      const who = `Director ${n + 1}: ${personLabel(person)}`;
+      const occ = addressSchema.safeParse(person.occupationalAddress);
+      if (!occ.success) errors.push(...fromZod(`people[${idx}].occupationalAddress`, occ.error, who));
+      if (!person.otherDirectorships) {
+        errors.push({ path: `people[${idx}].otherDirectorships`, message: 'Required (write NONE if there are none)', who });
+      }
+    });
+    warnings.push({
+      path: 'registration.directorIds',
+      message: 'Confirm at least one director is resident in Ghana (Act 992)',
+    });
+  }
+
+  // 4. People added but not used
+  doc.people.forEach((p, i) => {
+    if (!roles.has(p.id)) {
+      warnings.push({
+        path: `people[${i}]`,
+        message: 'Not assigned to any role, so not on any form',
+        who: personLabel(p) || `Person ${i + 1}`,
+      });
+    }
+  });
+
+  return { ready: errors.length === 0, errors, warnings };
+}
+
+=== FILE: src/domain/tinForm.ts ===
+import type { ClientDoc, PersonDraft } from './client';
+
+type Reg = {
+  proprietorId?: string;
+  directorIds?: (string | undefined)[];
+  secretaryId?: string;
+  subscribers?: ({ personId?: string } | undefined)[];
+};
+
+/** Everyone in the registration, in filing order, once. */
+export function registrationPeople(doc: ClientDoc): PersonDraft[] {
+  const reg = doc.registration as Reg;
+  const ids =
+    doc.kind === 'sole'
+      ? [reg.proprietorId]
+      : [...(reg.directorIds ?? []), reg.secretaryId, ...(reg.subscribers ?? []).map((s) => s?.personId)];
+  const seen = new Set<string>();
+  const out: PersonDraft[] = [];
+  for (const id of ids) {
+    const p = id ? doc.people.find((x) => x.id === id) : undefined;
+    if (p && !seen.has(p.id)) {
+      seen.add(p.id);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/** The people who need the GRA TIN form: those without a TIN. */
+export const peopleWithoutTin = (doc: ClientDoc): PersonDraft[] => registrationPeople(doc).filter((p) => !p.tin);
+
+/** Things the TIN form needs that are still empty for this person (informational). */
+export function tinFormGaps(p: PersonDraft): string[] {
+  const t = p.tinForm;
+  const gaps: string[] = [];
+  const notGhana = !!t?.birthCountry && !/^ghana$/i.test(t.birthCountry.trim());
+  if (!t?.maritalStatus) gaps.push('marital status');
+  if (!notGhana && (!t?.birthRegion || !t?.birthDistrict)) gaps.push('birth region and district');
+  if (!t?.idIssueDate || !t?.idExpiryDate) gaps.push('ID issue and expiry dates');
+  return gaps;
+}
+
+=== FILE: src/engine/fillPdf.ts ===
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
+import { fieldBounds, resolveGrid, type Field, type Mapping, type SignatureField } from './mapping';
+import { DEFAULT_PRINT, computeTransform, type PrintSettings, type Transform } from './printSettings';
+import { sanitizeForPdf, wrapGrid, wrapWords } from './text';
+
+export type FormValue = string | boolean | undefined;
+/** What to write, keyed by field key (e.g. "proprietor.firstName"). Text is drawn as given: make it BLOCK CAPITALS first. */
+export type FormValues = Record<string, FormValue>;
+
+export interface FillWarning {
+  key: string;
+  message: string;
+}
+
+export interface FillOptions {
+  settings?: PrintSettings;
+  /** Draw every mapped field's outline and key, to check a mapping against the form. */
+  debug?: boolean;
+  /** Zero-based page numbers to output (default: all). */
+  pages?: number[];
+  /** Signature PNGs by signature field key. Fields without an image are left blank for a pen. */
+  images?: Record<string, Uint8Array>;
+}
+
+export interface FillResult {
+  bytes: Uint8Array;
+  warnings: FillWarning[];
+}
+
+const CAP_HEIGHT = 0.716; // Helvetica cap height, as a fraction of the font size
+const INK = rgb(0.04, 0.04, 0.1);
+
+/**
+ * Write values onto a blank form PDF.
+ * merged mode: output = the blank page (scaled to the paper) plus the text. overlay mode: text only.
+ */
+export async function fillForm(
+  pdfBytes: Uint8Array,
+  mapping: Mapping,
+  values: FormValues,
+  opts: FillOptions = {},
+): Promise<FillResult> {
+  const settings = opts.settings ?? DEFAULT_PRINT;
+  const warnings: FillWarning[] = [];
+  const src = await PDFDocument.load(pdfBytes);
+  const out = await PDFDocument.create();
+  const signatureCache = new Map<Uint8Array, PDFImage>(); // one embed per image, however many places it is used
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const labelFont = await out.embedFont(StandardFonts.Helvetica);
+
+  const pageCount = src.getPageCount();
+  const pages = opts.pages ?? Array.from({ length: pageCount }, (_, i) => i);
+
+  for (const i of pages) {
+    if (i < 0 || i >= pageCount) continue;
+    const srcPage = src.getPage(i);
+    // Some ORC/GRA PDFs have a MediaBox that does not start at (0,0): embed the visible area, moved to the origin.
+    const cb = srcPage.getCropBox();
+    const W = cb.width;
+    const H = cb.height;
+    const T = computeTransform(settings, W, H);
+    const page = out.addPage([T.outW, T.outH]);
+
+    if (settings.mode === 'merged') {
+      const embedded = await out.embedPage(srcPage, { left: cb.x, bottom: cb.y, right: cb.x + cb.width, top: cb.y + cb.height }, [1, 0, 0, 1, -cb.x, -cb.y]);
+      page.drawPage(embedded!, { x: T.ox, y: T.outH - T.oy - H * T.s, width: W * T.s, height: H * T.s });
+    }
+
+    for (const f of mapping.fields.filter((m) => m.page === i)) {
+      if (opts.debug) drawDebug(page, labelFont, f, T);
+      if (f.type === 'signature') {
+        const png = opts.images?.[f.key];
+        if (png) {
+          try {
+            let emb = signatureCache.get(png);
+            if (!emb) signatureCache.set(png, (emb = await out.embedPng(png)));
+            drawSignature(page, emb, f, T);
+          } catch {
+            warnings.push({ key: f.key, message: 'Signature image could not be read; left blank' });
+          }
+        }
+        continue;
+      }
+      const v = values[f.key];
+      if (v === undefined || v === '' || v === false) continue;
+      drawField(page, font, f, v, T, warnings);
+    }
+  }
+
+  // Values the caller supplied that have nowhere to go on the form.
+  const mappedKeys = new Set(mapping.fields.map((f) => f.key));
+  for (const [k, v] of Object.entries(values)) {
+    if ((v === undefined || v === '' || v === false) || mappedKeys.has(k)) continue;
+    warnings.push({ key: k, message: 'Has a value but no place on the form (not mapped yet)' });
+  }
+
+  return { bytes: await out.save(), warnings };
+}
+
+/** Fit the image inside the field box, keeping its shape, centred and sitting on the bottom edge. */
+function drawSignature(page: PDFPage, img: PDFImage, f: SignatureField, T: Transform) {
+  const k = Math.min(f.w / img.width, f.h / img.height);
+  const w = img.width * k;
+  const h = img.height * k;
+  const x = f.x + (f.w - w) / 2;
+  const yBottom = f.y + f.h;
+  page.drawImage(img, { x: T.ox + x * T.s, y: T.outH - (T.oy + yBottom * T.s), width: w * T.s, height: h * T.s });
+}
+
+function drawField(page: PDFPage, font: PDFFont, f: Field, v: string | true, T: Transform, warnings: FillWarning[]) {
+  const X = (x: number) => T.ox + x * T.s;
+  const Y = (y: number) => T.outH - (T.oy + y * T.s);
+
+  if (f.type === 'check') {
+    if (v !== true && !/^(true|yes|x|1)$/i.test(String(v))) return;
+    const p = (fx: number, fy: number) => ({ x: X(f.x + f.w * fx), y: Y(f.y + f.h * fy) });
+    const thickness = Math.max(0.9, Math.min(f.w, f.h) * 0.13) * T.s;
+    page.drawLine({ start: p(0.2, 0.55), end: p(0.42, 0.8), thickness, color: INK });
+    page.drawLine({ start: p(0.42, 0.8), end: p(0.82, 0.2), thickness, color: INK });
+    return;
+  }
+
+  if (typeof v !== 'string') return;
+  const clean = sanitizeForPdf(v);
+  if (clean.replaced.length) {
+    warnings.push({ key: f.key, message: `Characters not printable, replaced with "?": ${[...new Set(clean.replaced)].join(' ')}` });
+  }
+  const text = clean.text;
+
+  if (f.type === 'grid') {
+    const g = resolveGrid(f);
+    const layout = wrapGrid(text, g.cols, g.rows);
+    if (layout.truncated) {
+      warnings.push({ key: f.key, message: `Too long for ${g.cols}×${g.rows} boxes; the end was cut off` });
+    }
+    layout.lines.forEach((line, r) => {
+      const top = g.rowEdges[r]!;
+      const cellH = g.rowEdges[r + 1]! - top;
+      [...line].forEach((ch, c) => {
+        if (ch === ' ') return;
+        const left = g.colEdges[c]!;
+        const cellW = g.colEdges[c + 1]! - left;
+        const size = Math.min(f.size ?? 10, cellH * 0.72, cellW * 0.9);
+        const w = font.widthOfTextAtSize(ch, size);
+        if (f.clear) {
+          const inset = 0.9;
+          page.drawRectangle({
+            x: X(left + inset),
+            y: Y(top + cellH - inset),
+            width: (cellW - 2 * inset) * T.s,
+            height: (cellH - 2 * inset) * T.s,
+            color: rgb(1, 1, 1),
+          });
+        }
+        const cx = left + cellW / 2;
+        const baseline = top + cellH / 2 + (CAP_HEIGHT * size) / 2;
+        page.drawText(ch, { x: X(cx) - (w * T.s) / 2, y: Y(baseline), size: size * T.s, font, color: INK });
+      });
+    });
+    return;
+  }
+
+  if (f.type === 'text') {
+    if (f.clear) {
+      page.drawRectangle({ x: X(f.x), y: Y(f.y + f.h), width: f.w * T.s, height: f.h * T.s, color: rgb(1, 1, 1) });
+    }
+    let size = Math.min(f.size ?? 9, f.h * 0.8);
+    const width = font.widthOfTextAtSize(text, size);
+    if (width > f.w) size = Math.max(5.5, (size * f.w) / width);
+    let shown = text;
+    while (shown.length > 1 && font.widthOfTextAtSize(shown, size) > f.w) shown = shown.slice(0, -1);
+    if (shown.length < text.length) warnings.push({ key: f.key, message: 'Too long for the line; the end was cut off' });
+    const baseline = f.y + f.h / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(shown, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+    return;
+  }
+
+  if (f.type !== 'paragraph') return;
+  const size = f.size ?? 9;
+  const layout = wrapWords(text, font, size, f.w - 2, f.lines);
+  if (layout.truncated) warnings.push({ key: f.key, message: `Too long for ${f.lines} lines; the end was cut off` });
+  layout.lines.forEach((line, i) => {
+    const baseline = f.y + i * f.lineH + f.lineH / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(line, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+  });
+}
+
+function drawDebug(page: PDFPage, font: PDFFont, f: Field, T: Transform) {
+  const b = fieldBounds(f);
+  const x = T.ox + b.x * T.s;
+  const yTop = T.outH - (T.oy + b.y * T.s);
+  page.drawRectangle({
+    x,
+    y: yTop - b.h * T.s,
+    width: b.w * T.s,
+    height: b.h * T.s,
+    borderColor: rgb(0.85, 0.1, 0.1),
+    borderWidth: 0.5,
+    opacity: 0,
+    borderOpacity: 0.8,
+  });
+  page.drawText(sanitizeForPdf(f.key).text, { x: x + 1, y: yTop + 1, size: 3.6 * T.s, font, color: rgb(0.85, 0.1, 0.1) });
+}
+
+/**
+ * Values that fill every mapped box with characters and tick every check, to eyeball a mapping's
+ * alignment (and wrapping) without any client data.
+ */
+export function stressValues(mapping: Mapping): FormValues {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const out: FormValues = {};
+  for (const f of mapping.fields) {
+    if (f.type === 'check') out[f.key] = true;
+    else if (f.type === 'grid') out[f.key] = alphabet.repeat(Math.ceil((f.cols * (f.rows ?? 1)) / alphabet.length)).slice(0, f.cols * (f.rows ?? 1));
+    else if (f.type === 'text') out[f.key] = 'SAMPLE TEXT';
+    else if (f.type === 'paragraph') out[f.key] = 'SAMPLE PARAGRAPH TEXT '.repeat(40);
+  }
+  return out;
+}
+
+=== FILE: src/schema/person.ts ===
+import { z } from 'zod';
+import {
+  GENDERS,
+  TITLES,
+  digitalAddress,
+  email,
+  ghanaCard,
+  isoDate,
+  optional,
+  optionalText,
+  phone,
+  text,
+  tin,
+} from './common';
+import { addressSchema } from './address';
+
+export const PEP_STATUSES = ['no', 'domestic', 'international'] as const;
+export const PEP_CONNECTIONS = ['In person', 'Immediate family of', 'Close associate of'] as const;
+/** The seven "Reason for PEP status" tick-boxes on BO2. */
+export const PEP_REASONS = [
+  'Head of State / Government',
+  'Senior Political Party Official',
+  'Government Official',
+  'Judicial Official',
+  'Military Official',
+  'Executive of State-Owned Company',
+  'Important Political Party Official',
+] as const;
+
+/** Extra facts the BO2 form asks about a beneficial owner. Everything has a sensible default, so all of it is optional. */
+export const beneficialOwnerSchema = z.object({
+  /** Force this person in or out of the beneficial-owner list; otherwise shareholders at or above the threshold are in. */
+  include: z.enum(['yes', 'no']).optional(),
+  /** Defaults to the residential address. */
+  serviceAddress: optionalText,
+  /** Defaults to the occupation. */
+  placeOfWork: optionalText,
+  /** Defaults to GHANA CARD. */
+  idType: optionalText,
+  /** Defaults to GHANA. */
+  idCountry: optionalText,
+  /** Defaults to the signing date. */
+  becameOwner: optional(isoDate),
+  pep: z.enum(PEP_STATUSES).optional(),
+  pepConnection: z.enum(PEP_CONNECTIONS).optional(),
+  pepReason: z.enum(PEP_REASONS).optional(),
+  holder: z
+    .object({ firstName: optionalText, lastName: optionalText, previousName: optionalText, dob: optional(isoDate), role: optionalText })
+    .optional(),
+  /** Defaults to Yes when the person holds more than half the shares. */
+  rightToAppoint: z.boolean().optional(),
+  veto: z.boolean().optional(),
+  otherSecurities: optionalText,
+  otherControl: optionalText,
+});
+
+export const TIN_CATEGORIES = ['Self employed', 'Employee', 'Foreign mission employee', 'Other'] as const;
+export const MARITAL_STATUSES = ['Single', 'Married', 'Divorced', 'Separated', 'Widowed'] as const;
+export const TIN_ID_TYPES = ['National ID', "Voter's ID", "Driver's License", 'Passport'] as const;
+
+/** Extra facts the GRA individual TIN form asks for (only used for people without a TIN). All optional: defaults are filled in. */
+export const tinFormSchema = z.object({
+  /** Defaults: Self employed for a sole proprietor, Employee (of the company) otherwise. */
+  category: z.enum(TIN_CATEGORIES).optional(),
+  employer: optionalText,
+  categoryOther: optionalText,
+  maritalStatus: z.enum(MARITAL_STATUSES).optional(),
+  /** Defaults to the place of birth. */
+  birthTown: optionalText,
+  /** Defaults to GHANA. When it is not Ghana, region and district print as N/A. */
+  birthCountry: optionalText,
+  birthRegion: optionalText,
+  birthDistrict: optionalText,
+  /** Tax resident in Ghana. Defaults to yes. */
+  resident: z.boolean().optional(),
+  socialSecurityNumber: optionalText,
+  /** Override the split of "Mother's full name": first word / last word. */
+  mothersFirstName: optionalText,
+  mothersMaidenName: optionalText,
+  /** Defaults to National ID (the Ghana Card). */
+  idType: z.enum(TIN_ID_TYPES).optional(),
+  idIssueDate: optional(isoDate),
+  idExpiryDate: optional(isoDate),
+  /** Defaults to GHANA. */
+  idCountry: optionalText,
+  idPlace: optionalText,
+  /** "Location / area" of the residential address. Defaults to the landmark. */
+  locationArea: optionalText,
+  postalCode: optionalText,
+});
+
+/**
+ * One natural person. Entered once, then referenced by role (proprietor, director,
+ * secretary, subscriber) from the registration, so nobody is typed twice.
+ */
+export const personSchema = z.object({
+  id: z.string().min(1),
+  title: z.enum(TITLES, { error: 'Choose a title' }),
+  firstName: text,
+  middleName: optionalText,
+  lastName: text,
+  formerName: optionalText,
+  gender: z.enum(GENDERS, { error: 'Choose a gender' }),
+  /** ISO date YYYY-MM-DD */
+  dob: isoDate,
+  placeOfBirth: text,
+  nationality: text,
+  occupation: text,
+  ghanaCard,
+  /** Empty means "Without TIN": a GRA TIN form must be filled. */
+  tin: optional(tin),
+  mobile1: phone,
+  mobile2: optional(phone),
+  email,
+  /** Needed for the GRA TIN form, not for Form A or Form 3. */
+  mothersFullName: optionalText,
+  residential: addressSchema,
+  /** "Box Number" from the client template; used when building the postal address. */
+  boxNumber: optionalText,
+  /** "Digital Address (Business)" from the client template; copied to the registered office on import. */
+  businessDigitalAddress: optional(digitalAddress),
+  /** Directors only (Form 3): "Occupational Address", the current workplace. */
+  occupationalAddress: addressSchema.optional(),
+  /** Directors only: "Particulars of other Directorships" (write NONE if there are none). */
+  otherDirectorships: optionalText,
+  /** Directors only: statutory declarations i-iii. Unset counts as "No". */
+  declarations: z
+    .object({ insolvent: z.boolean().optional(), fraud: z.boolean().optional(), promotion: z.boolean().optional() })
+    .optional(),
+  /** BO2 details (only used when this person is a beneficial owner). */
+  beneficialOwner: beneficialOwnerSchema.optional(),
+  /** GRA TIN form details (only used when the person has no TIN). */
+  tinForm: tinFormSchema.optional(),
+});
+
+export type Person = z.output<typeof personSchema>;
+export type PersonInput = z.input<typeof personSchema>;
+
+export function personLabel(p: { firstName?: string; middleName?: string; lastName?: string } | undefined): string {
+  if (!p) return '';
+  return [p.firstName, p.middleName, p.lastName].filter(Boolean).join(' ');
+}
+
+=== FILE: src/forms/registry.ts ===
+import { bo1 } from './bo/bo1';
+import { bo2 } from './bo/bo2';
+import { form26a } from './form26a';
+import { form26b } from './form26b';
+import { form26c } from './form26c';
+import { form3 } from './form3';
+import { formA } from './formA';
+import { tinForm } from './tin';
+import { formAppliesTo, type FormDef } from './types';
+import type { RegistrationKind } from '../schema/registration';
+
+/** Every form the app can fill. Adding a form = a PDF + mapping in public/forms, a key list and a values builder. */
+export const FORMS: FormDef[] = [formA, form3, form26a, form26b, form26c, bo1, bo2, tinForm];
+
+export const getForm = (id: string): FormDef | undefined => FORMS.find((f) => f.id === id);
+
+/** The forms that go with a registration, in filing order (the main form first). */
+export const formsFor = (kind: RegistrationKind): FormDef[] => FORMS.filter((f) => formAppliesTo(f, kind));
+
+=== FILE: src/forms/render.ts ===
+import { PDFDocument } from 'pdf-lib';
+import type { ClientDoc } from '../domain/client';
+import { fillForm, type FillWarning } from '../engine/fillPdf';
+import type { Mapping } from '../engine/mapping';
+import type { PrintSettings } from '../engine/printSettings';
+import { formCopies, type FormDef } from './types';
+
+export interface RenderOptions {
+  settings: PrintSettings;
+  /** Signature PNGs by person id; omit to leave every signature space blank. */
+  signatures?: Record<string, Uint8Array>;
+  debug?: boolean;
+}
+
+export interface RenderResult {
+  bytes: Uint8Array;
+  warnings: (FillWarning & { copy?: string })[];
+  /** Signature spaces on the sheets that got an image / exist in total. */
+  signed: { have: number; of: number };
+  copies: number;
+}
+
+/** Fill every copy of a form (one per director etc.) and join them into one PDF, in order. */
+export async function renderForm(
+  form: FormDef,
+  doc: ClientDoc,
+  pdf: Uint8Array,
+  mapping: Mapping,
+  opts: RenderOptions,
+): Promise<RenderResult> {
+  const copies = formCopies(form, doc);
+  if (copies.length === 0) throw new Error(form.emptyMessage ?? 'Nothing to print for this form yet.');
+  const warnings: RenderResult['warnings'] = [];
+  const parts: Uint8Array[] = [];
+  let have = 0;
+  let of = 0;
+  for (const c of copies) {
+    const images: Record<string, Uint8Array> = {};
+    for (const [k, pid] of Object.entries(c.signers)) {
+      of++;
+      const img = pid ? opts.signatures?.[pid] : undefined;
+      if (img) {
+        images[k] = img;
+        have++;
+      }
+    }
+    const r = await fillForm(pdf, mapping, c.values, {
+      settings: opts.settings,
+      images,
+      pages: form.pages,
+      debug: opts.debug,
+    });
+    for (const w of r.warnings) warnings.push(c.label ? { ...w, copy: c.label } : w);
+    parts.push(r.bytes);
+  }
+  if (parts.length === 1) return { bytes: parts[0]!, warnings, signed: { have, of }, copies: 1 };
+  const out = await PDFDocument.create();
+  for (const b of parts) {
+    const src = await PDFDocument.load(b);
+    for (const p of await out.copyPages(src, src.getPageIndices())) out.addPage(p);
+  }
+  return { bytes: await out.save(), warnings, signed: { have, of }, copies: parts.length };
+}
+
+/** Every person whose signature any copy of this form could use. */
+export function signerIds(form: FormDef, doc: ClientDoc): string[] {
+  const ids = new Set<string>();
+  for (const c of formCopies(form, doc)) for (const id of Object.values(c.signers)) if (id) ids.add(id);
+  return [...ids];
+}
+
+=== FILE: src/forms/tin/index.ts ===
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { TIN_KEYS } from './keys';
+import { buildTinCopies } from './values';
+
+export const tinForm: FormDef = {
+  id: 'tin',
+  title: 'GRA TIN form, individual (one per person without a TIN)',
+  kind: 'company',
+  kinds: ['sole', 'company'],
+  pdfUrl: formUrl('tin.pdf'),
+  mappingUrl: formUrl('tin.mapping.json'),
+  keys: TIN_KEYS,
+  /** Pages 1-2 are the form; 3-4 are the completion notes. */
+  pages: [0, 1],
+  copies: buildTinCopies,
+  emptyMessage: 'Everyone in this registration already has a TIN, so no TIN form is needed.',
+  buildValues: (doc) => buildTinCopies(doc)[0]?.values ?? {},
+  signers: (doc) => buildTinCopies(doc)[0]?.signers ?? {},
+  sampleClient: () => {
+    const d = sampleCompanyClient();
+    d.people.forEach((p, i) => {
+      delete p.tin;
+      p.mothersFullName = 'Abena Serwaa Mensah';
+      p.tinForm = {
+        maritalStatus: i === 1 ? 'Married' : 'Single',
+        birthRegion: 'WESTERN',
+        birthDistrict: 'SEKONDI-TAKORADI',
+        idIssueDate: '2020-02-10',
+        idExpiryDate: '2030-02-09',
+        idPlace: 'ACCRA',
+      };
+      if (i === 0) p.boxNumber = 'P O BOX TK 123';
+    });
+    return d;
+  },
+};
+
+=== FILE: src/forms/tin/keys.ts ===
+import type { KeyDef } from '../types';
+
+// Generated by /tmp/tools/mk_tin.py from the PDF's own field boxes; adjust the mapping JSON or calibrate in the app.
+export const TIN_KEYS: KeyDef[] = [
+  { key: 'registered.yes', label: 'Registered taxpayer: yes', type: 'check', section: '1 Prior registration', page: 0 },
+  { key: 'registered.no', label: 'Registered taxpayer: no', type: 'check', section: '1 Prior registration', page: 0 },
+  { key: 'category.self', label: 'Category: Self employed', type: 'check', section: '2 Category', page: 0 },
+  { key: 'category.employee', label: 'Category: Employee', type: 'check', section: '2 Category', page: 0 },
+  { key: 'category.mission', label: 'Category: Foreign mission employee', type: 'check', section: '2 Category', page: 0 },
+  { key: 'category.other', label: 'Category: Other', type: 'check', section: '2 Category', page: 0 },
+  { key: 'category.employer', label: 'Employer\'s name', type: 'text', section: '2 Category', page: 0 },
+  { key: 'category.otherSpecify', label: 'If other, specify', type: 'text', section: '2 Category', page: 0 },
+  { key: 'title.mr', label: 'Title: Mr', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'title.mrs', label: 'Title: Mrs', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'title.ms', label: 'Title: Ms', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'title.other', label: 'Title: Other', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'title.specify', label: 'Title: specify', type: 'text', section: '3 Personal details', page: 0 },
+  { key: 'firstName', label: 'First name', type: 'grid', section: '3 Personal details', page: 0, cols: 37 },
+  { key: 'middleName', label: 'Middle name(s)', type: 'grid', section: '3 Personal details', page: 0, cols: 37 },
+  { key: 'lastName', label: 'Last name', type: 'grid', section: '3 Personal details', page: 0, cols: 37 },
+  { key: 'previousName', label: 'Previous last name', type: 'grid', section: '3 Personal details', page: 0, cols: 37 },
+  { key: 'gender.male', label: 'Gender: male', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'gender.female', label: 'Gender: female', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'occupation', label: 'Main occupation', type: 'grid', section: '3 Personal details', page: 0, cols: 19 },
+  { key: 'marital.single', label: 'Marital status: Single', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'marital.married', label: 'Marital status: Married', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'marital.divorced', label: 'Marital status: Divorced', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'marital.separated', label: 'Marital status: Separated', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'marital.widowed', label: 'Marital status: Widowed', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'dob', label: 'Date of birth (DD/MM/YYYY)', type: 'grid', section: '3 Personal details', page: 0, cols: 10 },
+  { key: 'birthTown', label: 'Birth town', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'birthCountry', label: 'Birth country', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'birthRegion', label: 'Birth region', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'birthDistrict', label: 'Birth district', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'nationality', label: 'Nationality', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'resident.yes', label: 'Resident: yes', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'resident.no', label: 'Resident: no', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'ssnit', label: 'Social security number', type: 'grid', section: '3 Personal details', page: 0, cols: 13 },
+  { key: 'other.importer', label: 'Other information: Importer', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'other.exporter', label: 'Other information: Exporter', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'other.consultant', label: 'Other information: Tax consultant', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'other.none', label: 'Other information: Not applicable', type: 'check', section: '3 Personal details', page: 0 },
+  { key: 'mother.maiden', label: 'Mother\'s maiden last name', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'mother.first', label: 'Mother\'s first name', type: 'grid', section: '3 Personal details', page: 0, cols: 38 },
+  { key: 'taxOffice', label: 'Current tax office', type: 'grid', section: '4 Tax registration', page: 0, cols: 38 },
+  { key: 'oldTin', label: 'Old TIN', type: 'grid', section: '4 Tax registration', page: 0, cols: 10 },
+  { key: 'irsFile', label: 'IRS tax file #', type: 'grid', section: '4 Tax registration', page: 0, cols: 20 },
+  { key: 'id.national', label: 'ID type: National ID', type: 'check', section: '5 Identification', page: 0 },
+  { key: 'id.voters', label: 'ID type: Voter\'s ID', type: 'check', section: '5 Identification', page: 0 },
+  { key: 'id.driver', label: 'ID type: Driver\'s license', type: 'check', section: '5 Identification', page: 0 },
+  { key: 'id.passport', label: 'ID type: Passport', type: 'check', section: '5 Identification', page: 0 },
+  { key: 'id.number', label: 'ID number', type: 'grid', section: '5 Identification', page: 0, cols: 16 },
+  { key: 'id.issueDate', label: 'ID issue date (DD/MM/YYYY)', type: 'grid', section: '5 Identification', page: 0, cols: 10 },
+  { key: 'id.expiryDate', label: 'ID expiry date (DD/MM/YYYY)', type: 'grid', section: '5 Identification', page: 0, cols: 10 },
+  { key: 'id.country', label: 'Country of issue', type: 'grid', section: '5 Identification', page: 0, cols: 16 },
+  { key: 'id.place', label: 'Place of issue', type: 'grid', section: '5 Identification', page: 0, cols: 25 },
+  { key: 'res.houseNo', label: 'House number', type: 'grid', section: '6 Residential address', page: 0, cols: 8 },
+  { key: 'res.building', label: 'Building name', type: 'grid', section: '6 Residential address', page: 0, cols: 24 },
+  { key: 'res.street', label: 'Street name / prominent landmark', type: 'grid', section: '6 Residential address', page: 0, cols: 34 },
+  { key: 'res.city', label: 'Town / city', type: 'grid', section: '6 Residential address', page: 0, cols: 25 },
+  { key: 'res.area', label: 'Location / area', type: 'grid', section: '6 Residential address', page: 0, cols: 38 },
+  { key: 'res.postcode', label: 'Postal code', type: 'grid', section: '6 Residential address', page: 0, cols: 38 },
+  { key: 'res.country', label: 'Country', type: 'grid', section: '6 Residential address', page: 0, cols: 38 },
+  { key: 'res.region', label: 'Region', type: 'grid', section: '6 Residential address', page: 0, cols: 38 },
+  { key: 'res.district', label: 'District', type: 'grid', section: '6 Residential address', page: 0, cols: 38 },
+  { key: 'postal.same', label: 'Postal address same as residential', type: 'check', section: '7 Postal address', page: 1 },
+  { key: 'postal.careOf1', label: 'C/O (line 1)', type: 'grid', section: '7 Postal address', page: 1, cols: 38 },
+  { key: 'postal.careOf2', label: 'C/O (line 2)', type: 'grid', section: '7 Postal address', page: 1, cols: 21 },
+  { key: 'postal.pobox', label: 'Postal type: P. O. Box', type: 'check', section: '7 Postal address', page: 1 },
+  { key: 'postal.pmb', label: 'Postal type: PMB', type: 'check', section: '7 Postal address', page: 1 },
+  { key: 'postal.dtd', label: 'Postal type: DTD', type: 'check', section: '7 Postal address', page: 1 },
+  { key: 'postal.number', label: 'Postal number (2 prefix boxes + number)', type: 'grid', section: '7 Postal address', page: 1, cols: 13 },
+  { key: 'postal.region', label: 'Box region', type: 'grid', section: '7 Postal address', page: 1, cols: 38 },
+  { key: 'postal.town', label: 'Box town', type: 'grid', section: '7 Postal address', page: 1, cols: 38 },
+  { key: 'postal.area', label: 'Box location / area', type: 'grid', section: '7 Postal address', page: 1, cols: 38 },
+  { key: 'phone.purpose', label: 'Landline purpose box (P / B / H)', type: 'grid', section: '8 Contact', page: 1, cols: 1 },
+  { key: 'phone.landline', label: 'Phone / landline number', type: 'grid', section: '8 Contact', page: 1, cols: 10 },
+  { key: 'mobile.purpose', label: 'Mobile purpose box (P / B / H)', type: 'grid', section: '8 Contact', page: 1, cols: 1 },
+  { key: 'mobile', label: 'Mobile number', type: 'grid', section: '8 Contact', page: 1, cols: 10 },
+  { key: 'fax.purpose', label: 'Fax purpose box', type: 'grid', section: '8 Contact', page: 1, cols: 1 },
+  { key: 'fax', label: 'Fax number', type: 'grid', section: '8 Contact', page: 1, cols: 10 },
+  { key: 'email.purpose', label: 'Email purpose box (P / B / H)', type: 'grid', section: '8 Contact', page: 1, cols: 1 },
+  { key: 'email', label: 'Email', type: 'grid', section: '8 Contact', page: 1, cols: 36 },
+  { key: 'web.purpose', label: 'Website purpose box', type: 'grid', section: '8 Contact', page: 1, cols: 1 },
+  { key: 'website', label: 'Website', type: 'grid', section: '8 Contact', page: 1, cols: 36 },
+  { key: 'prefer.mobile', label: 'Preferred contact: mobile', type: 'check', section: '8 Contact', page: 1 },
+  { key: 'prefer.email', label: 'Preferred contact: email', type: 'check', section: '8 Contact', page: 1 },
+  { key: 'prefer.letter', label: 'Preferred contact: letter', type: 'check', section: '8 Contact', page: 1 },
+  { key: 'business.nature', label: 'Nature of business', type: 'paragraph', section: '9 Business', page: 1, lines: 2 },
+  { key: 'business.turnover', label: 'Annual turnover in GH¢', type: 'grid', section: '9 Business', page: 1, cols: 13 },
+  { key: 'business.employees', label: 'Number of employees', type: 'grid', section: '9 Business', page: 1, cols: 15 },
+  { key: 'business.rgd.yes', label: 'Business name registered with RGD: yes', type: 'check', section: '9 Business', page: 1 },
+  { key: 'business.rgd.no', label: 'Business name registered with RGD: no', type: 'check', section: '9 Business', page: 1 },
+  { key: 'business.name', label: 'Business name', type: 'text', section: '9 Business', page: 1 },
+  { key: 'business.oldTin', label: 'Business old TIN', type: 'grid', section: '9 Business', page: 1, cols: 10 },
+  { key: 'business.rgdNumber', label: 'Business RGD number', type: 'grid', section: '9 Business', page: 1, cols: 8 },
+  { key: 'business.houseNo', label: 'Business address: house number', type: 'grid', section: '9 Business', page: 1, cols: 9 },
+  { key: 'business.building', label: 'Business address: building name', type: 'grid', section: '9 Business', page: 1, cols: 22 },
+  { key: 'business.street', label: 'Business address: street / landmark', type: 'grid', section: '9 Business', page: 1, cols: 33 },
+  { key: 'business.city', label: 'Business address: town / city', type: 'grid', section: '9 Business', page: 1, cols: 37 },
+  { key: 'business.area', label: 'Business address: location / area', type: 'grid', section: '9 Business', page: 1, cols: 37 },
+  { key: 'business.postcode', label: 'Business address: postal code', type: 'grid', section: '9 Business', page: 1, cols: 10 },
+  { key: 'business.country', label: 'Business address: country', type: 'grid', section: '9 Business', page: 1, cols: 27 },
+  { key: 'business.region', label: 'Business address: region', type: 'grid', section: '9 Business', page: 1, cols: 37 },
+  { key: 'business.district', label: 'Business address: district', type: 'grid', section: '9 Business', page: 1, cols: 37 },
+  { key: 'declaration.name', label: 'Declaration: full name of applicant', type: 'text', section: '10 Declaration', page: 1 },
+  { key: 'declaration.date', label: 'Declaration date (DD/MM/YYYY)', type: 'grid', section: '10 Declaration', page: 1, cols: 10 },
+  { key: 'declaration.signature', label: 'Declaration: signature', type: 'signature', section: '10 Declaration', page: 1 },
+];
+
+=== FILE: src/forms/tin/values.ts ===
+import type { ClientDoc, PersonDraft } from '../../domain/client';
+import { peopleWithoutTin } from '../../domain/tinForm';
+import type { FormValues } from '../../engine/fillPdf';
+import { normalizeGhanaCard, normalizeTin } from '../../schema/common';
+import { companyFullName, companyReg, slashDate } from '../consent';
+import { B, digitsOnly, fullName, phone } from '../helpers';
+import type { FormCopy } from '../types';
+
+type SoleReg = {
+  businessName?: string;
+  activityDescription?: string;
+  sectors?: (string | undefined)[];
+  revenueEnvisaged?: number | string;
+  employeesEnvisaged?: number | string;
+  registeredOffice?: PersonDraft['residential'];
+};
+
+const isGhana = (s: string | undefined) => !s || /^\s*ghana\s*$/i.test(s);
+
+/** "House number" boxes hold 8 characters: a short number goes there, a longer house name goes to "Building name". */
+export function splitHouse(houseNo: string | undefined): { number: string; building: string } {
+  const h = B(houseNo);
+  if (!h) return { number: '', building: '' };
+  return h.length <= 8 && /\d/.test(h) ? { number: h, building: '' } : { number: '', building: h };
+}
+
+/** The postal-number boxes are 2 prefix boxes + 11 number boxes: "NS 123" -> "NS" + "123"; plain digits go in the number boxes. */
+export function postalBoxes(raw: string | undefined): string {
+  const s = B(raw).replace(/P\.?\s?O\.?\s?BOX|\bBOX\b|\bPMB\b|\bDTD\b/g, '').replace(/[.#:]/g, ' ').trim();
+  const m = /^([A-Z]{1,3})[\s-]*(\d+)$/.exec(s);
+  if (m) return m[1]!.padEnd(2, ' ') + m[2]!;
+  return '  ' + s.replace(/\s+/g, '');
+}
+
+/** Mother's "first name" and "maiden last name" from the full name (first word / last word), unless overridden. */
+export function motherNames(p: PersonDraft): { first: string; maiden: string } {
+  const parts = B(p.mothersFullName).split(' ').filter(Boolean);
+  return {
+    first: B(p.tinForm?.mothersFirstName) || (parts[0] ?? ''),
+    maiden: B(p.tinForm?.mothersMaidenName) || (parts.length > 1 ? parts[parts.length - 1]! : ''),
+  };
+}
+
+export function buildTinValues(doc: ClientDoc, p: PersonDraft): FormValues {
+  const sole = doc.kind === 'sole';
+  const reg = doc.registration as SoleReg;
+  const creg = companyReg(doc);
+  const t = p.tinForm;
+  const a = p.residential;
+  const v: FormValues = {};
+
+  // 1. prior registration
+  v['registered.yes'] = !!p.tin;
+  v['registered.no'] = !p.tin;
+  if (p.tin) v.oldTin = normalizeTin(p.tin).replace(/[^A-Z0-9]/g, '');
+
+  // 2. category
+  const category = t?.category ?? (sole ? 'Self employed' : 'Employee');
+  v['category.self'] = category === 'Self employed';
+  v['category.employee'] = category === 'Employee';
+  v['category.mission'] = category === 'Foreign mission employee';
+  v['category.other'] = category === 'Other';
+  if (category === 'Employee') v['category.employer'] = B(t?.employer) || (sole ? '' : companyFullName(creg));
+  if (category === 'Other') v['category.otherSpecify'] = B(t?.categoryOther);
+
+  // 3. personal details
+  v['title.mr'] = p.title === 'Mr';
+  v['title.mrs'] = p.title === 'Mrs';
+  v['title.ms'] = p.title === 'Ms';
+  v['title.other'] = p.title === 'Miss' || p.title === 'Dr';
+  if (p.title === 'Miss' || p.title === 'Dr') v['title.specify'] = B(p.title);
+  v.firstName = B(p.firstName);
+  v.middleName = B(p.middleName);
+  v.lastName = B(p.lastName);
+  v.previousName = B(p.formerName);
+  v['gender.male'] = p.gender === 'Male';
+  v['gender.female'] = p.gender === 'Female';
+  v.occupation = B(p.occupation);
+  for (const m of ['single', 'married', 'divorced', 'separated', 'widowed']) v[`marital.${m}`] = t?.maritalStatus?.toLowerCase() === m;
+  v.dob = slashDate(p.dob);
+  const birthCountry = B(t?.birthCountry) || 'GHANA';
+  v.birthTown = B(t?.birthTown) || B(p.placeOfBirth);
+  v.birthCountry = birthCountry;
+  v.birthRegion = isGhana(birthCountry) ? B(t?.birthRegion) : 'N/A';
+  v.birthDistrict = isGhana(birthCountry) ? B(t?.birthDistrict) : 'N/A';
+  v.nationality = B(p.nationality);
+  v['resident.yes'] = t?.resident !== false;
+  v['resident.no'] = t?.resident === false;
+  v.ssnit = B(t?.socialSecurityNumber);
+  v['other.none'] = true;
+  const mom = motherNames(p);
+  v['mother.maiden'] = mom.maiden;
+  v['mother.first'] = mom.first;
+
+  // 5. identification
+  const idType = t?.idType ?? 'National ID';
+  v['id.national'] = idType === 'National ID';
+  v['id.voters'] = idType === "Voter's ID";
+  v['id.driver'] = idType === "Driver's License";
+  v['id.passport'] = idType === 'Passport';
+  v['id.number'] = p.ghanaCard && idType === 'National ID' ? normalizeGhanaCard(p.ghanaCard) : '';
+  v['id.issueDate'] = slashDate(t?.idIssueDate);
+  v['id.expiryDate'] = slashDate(t?.idExpiryDate);
+  v['id.country'] = B(t?.idCountry) || 'GHANA';
+  v['id.place'] = B(t?.idPlace);
+
+  // 6. residential address
+  const house = splitHouse(a?.houseNo);
+  v['res.houseNo'] = house.number;
+  v['res.building'] = house.building;
+  v['res.street'] = B(a?.streetName);
+  v['res.city'] = B(a?.city);
+  v['res.area'] = B(t?.locationArea) || B(a?.landmark);
+  v['res.postcode'] = B(t?.postalCode);
+  v['res.country'] = a ? 'GHANA' : '';
+  v['res.region'] = B(a?.region);
+  v['res.district'] = B(a?.district);
+
+  // 7. postal address
+  if (p.boxNumber) {
+    v['postal.pobox'] = true;
+    v['postal.number'] = postalBoxes(p.boxNumber);
+    v['postal.region'] = B(a?.region);
+    v['postal.town'] = B(a?.city);
+  } else {
+    v['postal.same'] = true;
+  }
+
+  // 8. contact
+  v['mobile.purpose'] = 'P';
+  v.mobile = phone(p.mobile1);
+  v['email.purpose'] = p.email ? 'P' : '';
+  v.email = B(p.email);
+  v['prefer.mobile'] = true;
+
+  // 9. business (self-employed sole proprietors: from the registration)
+  if (sole && category === 'Self employed') {
+    const nature = reg.activityDescription || (reg.sectors ?? []).filter(Boolean).join(', ');
+    v['business.nature'] = B(nature);
+    v['business.turnover'] = digitsOnly(reg.revenueEnvisaged);
+    v['business.employees'] = digitsOnly(reg.employeesEnvisaged);
+    v['business.rgd.no'] = true;
+    v['business.name'] = B(reg.businessName);
+    const o = reg.registeredOffice;
+    const bh = splitHouse(o?.houseNo);
+    v['business.houseNo'] = bh.number;
+    v['business.building'] = bh.building;
+    v['business.street'] = B(o?.streetName);
+    v['business.city'] = B(o?.city);
+    v['business.country'] = o ? 'GHANA' : '';
+    v['business.region'] = B(o?.region);
+    v['business.district'] = B(o?.district);
+  }
+
+  // 10. declaration
+  v['declaration.name'] = fullName(p);
+  v['declaration.date'] = slashDate(creg.signing?.date);
+  return v;
+}
+
+/** One TIN form per person without a TIN. */
+export function buildTinCopies(doc: ClientDoc): FormCopy[] {
+  return peopleWithoutTin(doc).map((p) => ({
+    label: fullName(p) || 'Unnamed person',
+    values: buildTinValues(doc, p),
+    signers: { 'declaration.signature': p.id },
+  }));
+}
+
+=== FILE: src/forms/types.ts ===
+import type { ClientDoc } from '../domain/client';
+import type { FormValues } from '../engine/fillPdf';
+import type { FieldType } from '../engine/mapping';
+import type { RegistrationKind } from '../schema/registration';
+
+/** One thing a form can receive: its key, what it is, and a hint of the box layout to snap to. */
+export interface KeyDef {
+  key: string;
+  label: string;
+  type: FieldType;
+  /** Section letter/name on the form, used to group the list. */
+  section: string;
+  /** Zero-based page where this normally lives (the calibration tool jumps there). */
+  page: number;
+  /** Boxes per row / number of rows, for grids. */
+  cols?: number;
+  rows?: number;
+  /** Number of ruled lines, for paragraphs. */
+  lines?: number;
+}
+
+/** One printed sheet-set of a form: e.g. Form 26A is printed once per director. */
+export interface FormCopy {
+  /** Shown in the print panel, e.g. "Director 1: KOFI MENSAH". */
+  label: string;
+  values: FormValues;
+  /** Signature field key -> person id. */
+  signers: Record<string, string | undefined>;
+}
+
+export interface FormDef {
+  id: string;
+  title: string;
+  kind: RegistrationKind;
+  /** Every registration kind this form applies to (defaults to just `kind`). */
+  kinds?: RegistrationKind[];
+  /** Zero-based pages to print (default: all). Leave the instruction pages out. */
+  pages?: number[];
+  /** Forms printed once per person (directors, beneficial owners). Without it the form is printed once. */
+  copies?: (doc: ClientDoc) => FormCopy[];
+  /** Shown when `copies` returns nothing (e.g. everyone already has a TIN). */
+  emptyMessage?: string;
+  /** Blank ORC PDF (put it in public/forms). */
+  pdfUrl: string;
+  /** Mapping shipped with the app; a calibration saved in the browser takes precedence. */
+  mappingUrl: string;
+  keys: KeyDef[];
+  /** Everything this form needs from a client record, as BLOCK-CAPITAL text and booleans. */
+  buildValues: (doc: ClientDoc) => FormValues;
+  /** Which person signs where: signature field key -> person id (undefined when the role is not filled yet). */
+  signers: (doc: ClientDoc) => Record<string, string | undefined>;
+  /** A fully filled example client, for previews and tests. */
+  sampleClient: () => ClientDoc;
+}
+
+const base = import.meta.env.BASE_URL;
+export const formUrl = (file: string) => `${base}forms/${file}`;
+
+export const formAppliesTo = (f: FormDef, kind: RegistrationKind) => (f.kinds ?? [f.kind]).includes(kind);
+
+/** The sheets to print for a client: the per-person copies, or one copy built from buildValues/signers. */
+export function formCopies(f: FormDef, doc: ClientDoc): FormCopy[] {
+  return f.copies ? f.copies(doc) : [{ label: '', values: f.buildValues(doc), signers: f.signers(doc) }];
+}
+
+=== FILE: public/forms/tin.mapping.json ===
+{
+ "form": "tin",
+ "version": 1,
+ "fields": [
+  {
+   "type": "check",
+   "key": "registered.yes",
+   "page": 0,
+   "x": 265.56,
+   "y": 126.12,
+   "w": 10.32,
+   "h": 11.76
+  },
+  {
+   "type": "check",
+   "key": "registered.no",
+   "page": 0,
+   "x": 317.16,
+   "y": 126.12,
+   "w": 10.32,
+   "h": 11.76
+  },
+  {
+   "type": "check",
+   "key": "category.self",
+   "page": 0,
+   "x": 213.96,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "check",
+   "key": "category.employee",
+   "page": 0,
+   "x": 296.52,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "check",
+   "key": "category.mission",
+   "page": 0,
+   "x": 368.76,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "check",
+   "key": "category.other",
+   "page": 0,
+   "x": 492.6,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "text",
+   "key": "category.employer",
+   "page": 0,
+   "x": 122.4,
+   "y": 167.52,
+   "w": 234.72,
+   "h": 12.36,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "category.otherSpecify",
+   "page": 0,
+   "x": 441.84,
+   "y": 167.04,
+   "w": 101.52,
+   "h": 12.84,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "title.mr",
+   "page": 0,
+   "x": 162.36,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "title.mrs",
+   "page": 0,
+   "x": 203.64,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "title.ms",
+   "page": 0,
+   "x": 255.24,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "title.other",
+   "page": 0,
+   "x": 296.52,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "text",
+   "key": "title.specify",
+   "page": 0,
+   "x": 389.28,
+   "y": 181.8,
+   "w": 134.4,
+   "h": 13,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "firstName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 207.96,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "middleName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 223.92,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "lastName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 239.88,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "previousName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 255.84,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "gender.male",
+   "page": 0,
+   "x": 162.36,
+   "y": 272.4,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "gender.female",
+   "page": 0,
+   "x": 224.28,
+   "y": 272.4,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "occupation",
+   "page": 0,
+   "cols": 19,
+   "x": 358.44,
+   "cellW": 10.32,
+   "y": 271.8,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "marital.single",
+   "page": 0,
+   "x": 162.36,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.married",
+   "page": 0,
+   "x": 224.28,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.divorced",
+   "page": 0,
+   "x": 296.52,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.separated",
+   "page": 0,
+   "x": 368.76,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.widowed",
+   "page": 0,
+   "x": 451.32,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "dob",
+   "page": 0,
+   "cols": 10,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 303.72,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthTown",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 319.68,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthCountry",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 335.64,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthRegion",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 351.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthDistrict",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 367.56,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "nationality",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 383.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "resident.yes",
+   "page": 0,
+   "x": 162.36,
+   "y": 400.08,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "resident.no",
+   "page": 0,
+   "x": 213.96,
+   "y": 400.08,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "ssnit",
+   "page": 0,
+   "cols": 13,
+   "x": 399.72,
+   "cellW": 10.32,
+   "y": 399.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "other.importer",
+   "page": 0,
+   "x": 244.92,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "check",
+   "key": "other.exporter",
+   "page": 0,
+   "x": 317.16,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "check",
+   "key": "other.consultant",
+   "page": 0,
+   "x": 389.4,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "check",
+   "key": "other.none",
+   "page": 0,
+   "x": 471.96,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "grid",
+   "key": "mother.maiden",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 437.16,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "mother.first",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 453.12,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "taxOffice",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 484.2,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "oldTin",
+   "page": 0,
+   "cols": 10,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 500.16,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "irsFile",
+   "page": 0,
+   "cols": 20,
+   "x": 348.12,
+   "cellW": 10.32,
+   "y": 500.16,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "id.national",
+   "page": 0,
+   "x": 162.36,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "id.voters",
+   "page": 0,
+   "x": 234.6,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "id.driver",
+   "page": 0,
+   "x": 306.84,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "id.passport",
+   "page": 0,
+   "x": 502.92,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "id.number",
+   "page": 0,
+   "cols": 16,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 542.64,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.issueDate",
+   "page": 0,
+   "cols": 10,
+   "x": 379.08,
+   "cellW": 10.32,
+   "y": 542.64,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.expiryDate",
+   "page": 0,
+   "cols": 10,
+   "x": 141.72,
+   "cellW": 10.32,
+   "y": 558.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.country",
+   "page": 0,
+   "cols": 16,
+   "x": 389.4,
+   "cellW": 10.32,
+   "y": 559.25,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.place",
+   "page": 0,
+   "cols": 25,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 574.56,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.houseNo",
+   "page": 0,
+   "cols": 8,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 601.08,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.building",
+   "page": 0,
+   "cols": 24,
+   "x": 306.84,
+   "cellW": 10.32,
+   "y": 601.08,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.street",
+   "page": 0,
+   "cols": 34,
+   "x": 203.64,
+   "cellW": 10.32,
+   "y": 617.04,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.city",
+   "page": 0,
+   "cols": 25,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 632.65,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.area",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 648.96,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.postcode",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 664.92,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.country",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 680.88,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.region",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.06,
+   "y": 696.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.district",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 712.56,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "postal.same",
+   "page": 1,
+   "x": 255.24,
+   "y": 23.64,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "grid",
+   "key": "postal.careOf1",
+   "page": 1,
+   "cols": 38,
+   "x": 163.36,
+   "cellW": 10.26,
+   "y": 35.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.careOf2",
+   "page": 1,
+   "cols": 21,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 51.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "postal.pobox",
+   "page": 1,
+   "x": 183.0,
+   "y": 68.04,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "postal.pmb",
+   "page": 1,
+   "x": 255.24,
+   "y": 68.04,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "postal.dtd",
+   "page": 1,
+   "x": 306.84,
+   "y": 68.04,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "grid",
+   "key": "postal.number",
+   "page": 1,
+   "cols": 13,
+   "x": 420.36,
+   "cellW": 10.32,
+   "y": 67.92,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.region",
+   "page": 1,
+   "cols": 38,
+   "x": 163.01,
+   "cellW": 10.32,
+   "y": 83.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.town",
+   "page": 1,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 98.88,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.area",
+   "page": 1,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 114.24,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "phone.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 141.24,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "phone.landline",
+   "page": 1,
+   "cols": 10,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 140.76,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "mobile.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 368.76,
+   "cellW": 10.32,
+   "y": 141.24,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "mobile",
+   "page": 1,
+   "cols": 10,
+   "x": 389.4,
+   "cellW": 10.32,
+   "y": 140.76,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "fax.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 157.92,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "fax",
+   "page": 1,
+   "cols": 10,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 157.44,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "email.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 174.6,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "email",
+   "page": 1,
+   "cols": 36,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 174.12,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "web.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 191.28,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "website",
+   "page": 1,
+   "cols": 36,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 190.8,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "prefer.mobile",
+   "page": 1,
+   "x": 203.64,
+   "y": 208.8,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "prefer.email",
+   "page": 1,
+   "x": 265.56,
+   "y": 208.8,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "prefer.letter",
+   "page": 1,
+   "x": 327.48,
+   "y": 208.8,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "paragraph",
+   "key": "business.nature",
+   "page": 1,
+   "x": 163.2,
+   "y": 237.6,
+   "w": 390.0,
+   "lineH": 15.36,
+   "lines": 2,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.turnover",
+   "page": 1,
+   "cols": 13,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 267.36,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.employees",
+   "page": 1,
+   "cols": 15,
+   "x": 399.72,
+   "cellW": 10.32,
+   "y": 267.36,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "business.rgd.yes",
+   "page": 1,
+   "x": 265.56,
+   "y": 283.92,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "business.rgd.no",
+   "page": 1,
+   "x": 317.16,
+   "y": 283.92,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "text",
+   "key": "business.name",
+   "page": 1,
+   "x": 60.48,
+   "y": 313.56,
+   "w": 307.44,
+   "h": 12.0,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.oldTin",
+   "page": 1,
+   "cols": 10,
+   "x": 368.76,
+   "cellW": 10.32,
+   "y": 312.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.rgdNumber",
+   "page": 1,
+   "cols": 8,
+   "x": 471.96,
+   "cellW": 10.32,
+   "y": 312.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.houseNo",
+   "page": 1,
+   "cols": 9,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 354.12,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.building",
+   "page": 1,
+   "cols": 22,
+   "x": 317.16,
+   "cellW": 10.32,
+   "y": 354.12,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.street",
+   "page": 1,
+   "cols": 33,
+   "x": 203.64,
+   "cellW": 10.32,
+   "y": 369.24,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.city",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 384.36,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.area",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 399.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.postcode",
+   "page": 1,
+   "cols": 10,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 415.44,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.country",
+   "page": 1,
+   "cols": 27,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 431.16,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.region",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 446.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.district",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 462.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "declaration.name",
+   "page": 1,
+   "x": 69.36,
+   "y": 495.84,
+   "w": 196.32,
+   "h": 11.4,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "declaration.date",
+   "page": 1,
+   "cols": 10,
+   "x": 265.56,
+   "cellW": 10.32,
+   "y": 540.24,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "signature",
+   "key": "declaration.signature",
+   "page": 1,
+   "x": 66.0,
+   "y": 505.84,
+   "w": 120,
+   "h": 32
+  }
+ ]
+}
+
+=== FILE: src/features/client/PersonEditor.tsx ===
+import type { PersonDraft } from '../../domain/client';
+import { updatePerson } from '../../db/clients';
+import { GENDERS, GHANA_REGIONS, TITLES } from '../../schema/common';
+import { MARITAL_STATUSES, PEP_CONNECTIONS, PEP_REASONS, PEP_STATUSES, TIN_CATEGORIES, TIN_ID_TYPES, personLabel } from '../../schema/person';
+import { SignatureControl } from './SignatureControl';
+import { CheckField, SelectField, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+
+export function PersonEditor(p: {
+  clientId: string;
+  person: PersonDraft;
+  index: number;
+  roles: string[];
+  issue: (path: string) => ReturnType<IssueFor>;
+  onRemove: () => void;
+}) {
+  const { person, clientId } = p;
+  const base = `people[${p.index}]`;
+  const save = (path: string) => (v: string) => void updatePerson(clientId, person.id, nest(path, clean(v)) as never);
+  const t = (label: string, path: string, extra: { type?: 'date' | 'email' | 'tel'; wide?: boolean; placeholder?: string } = {}) => (
+    <TextField label={label} value={getPath(person, path)} onSave={save(path)} error={p.issue(`${base}.${path}`)} {...extra} />
+  );
+  const noTin = !person.tin;
+  return (
+    <details className="card person" open={!person.firstName}>
+      <summary>
+        <strong>{personLabel(person) || 'New person'}</strong>
+        {p.roles.map((r) => (
+          <span className="pill" key={r}>{r}</span>
+        ))}
+      </summary>
+      <div className="grid2">
+        <SelectField label="Title*" value={person.title} options={TITLES} onSave={save('title')} error={p.issue(`${base}.title`)} />
+        <SelectField label="Gender*" value={person.gender} options={GENDERS} onSave={save('gender')} error={p.issue(`${base}.gender`)} />
+        {t('First name*', 'firstName')}
+        {t('Middle name', 'middleName')}
+        {t('Last name*', 'lastName')}
+        {t('Former name', 'formerName')}
+        {t('Date of birth*', 'dob', { type: 'date' })}
+        {t('Place of birth*', 'placeOfBirth')}
+        {t('Nationality*', 'nationality')}
+        {t('Occupation*', 'occupation')}
+        {t('Ghana Card No.*', 'ghanaCard', { placeholder: 'GHA-000000000-0' })}
+        {t('TIN (blank = none)', 'tin')}
+        {t('Mobile 1*', 'mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'mobile2', { type: 'tel' })}
+        {t('Email*', 'email', { type: 'email' })}
+        {t("Mother's full name (GRA TIN form)", 'mothersFullName')}
+      </div>
+      {noTin && <p className="meta warn">No TIN: the form says "Fill the GRA TIN form attached".</p>}
+      <h4>Residential address</h4>
+      <div className="grid2">
+        {t('House / building / flat*', 'residential.houseNo')}
+        {t('Landmark', 'residential.landmark')}
+        {t('Street*', 'residential.streetName')}
+        {t('City*', 'residential.city')}
+        {t('District*', 'residential.district')}
+        <SelectField label="Region*" value={getPath(person, 'residential.region')} options={GHANA_REGIONS} onSave={save('residential.region')} error={p.issue(`${base}.residential.region`)} />
+        {t('Digital address*', 'residential.digitalAddress', { placeholder: 'GA-123-4567' })}
+      </div>
+      {noTin && (
+        <details className="sub">
+          <summary><strong>GRA TIN form details</strong></summary>
+          <p className="meta">Printed on the GRA taxpayer registration form. Blank fields use the defaults shown in brackets or stay empty to write by hand.</p>
+          <div className="grid2">
+            <SelectField label="Category (sole proprietor: self employed; otherwise employee)" value={person.tinForm?.category} options={TIN_CATEGORIES} blank="Default" onSave={save('tinForm.category')} />
+            {t('Employer (default: the company)', 'tinForm.employer')}
+            <SelectField label="Marital status*" value={person.tinForm?.maritalStatus} options={MARITAL_STATUSES} onSave={save('tinForm.maritalStatus')} />
+            {t('Social security number', 'tinForm.socialSecurityNumber')}
+            {t('Birth town (default: place of birth)', 'tinForm.birthTown')}
+            {t('Birth country (default: Ghana)', 'tinForm.birthCountry')}
+            {t('Birth region*', 'tinForm.birthRegion')}
+            {t('Birth district*', 'tinForm.birthDistrict')}
+            {t("Mother's first name (default: first word of her full name)", 'tinForm.mothersFirstName')}
+            {t("Mother's maiden last name (default: last word)", 'tinForm.mothersMaidenName')}
+            <SelectField label="ID type (default: National ID)" value={person.tinForm?.idType} options={TIN_ID_TYPES} blank="Default" onSave={save('tinForm.idType')} />
+            {t('ID issue date*', 'tinForm.idIssueDate', { type: 'date' })}
+            {t('ID expiry date*', 'tinForm.idExpiryDate', { type: 'date' })}
+            {t('Place of issue', 'tinForm.idPlace')}
+            {t('Country of issue (default: Ghana)', 'tinForm.idCountry')}
+            {t('Location / area (default: landmark)', 'tinForm.locationArea')}
+            {t('Postal code', 'tinForm.postalCode')}
+          </div>
+          <div className="chips">
+            <CheckField label="Not tax resident in Ghana" checked={person.tinForm?.resident === false} onSave={(on) => void updatePerson(clientId, person.id, { tinForm: { resident: !on } } as never)} />
+          </div>
+        </details>
+      )}
+      {p.roles.some((r) => r.startsWith('Director')) && (
+        <>
+          <h4>Director details (Form 3)</h4>
+          <div className="grid2">
+            {t('Other directorships* (NONE if none)', 'otherDirectorships', { wide: true })}
+          </div>
+          <div className="chips">
+            {(['insolvent', 'fraud', 'promotion'] as const).map((k) => (
+              <CheckField
+                key={k}
+                label={{ insolvent: 'Declaration i: director of an insolvent company (YES)', fraud: 'Declaration ii: convicted of fraud/dishonesty (YES)', promotion: 'Declaration iii: convicted re company promotion/management (YES)' }[k]}
+                checked={person.declarations?.[k] === true}
+                onSave={(on) => void updatePerson(clientId, person.id, { declarations: { [k]: on } } as never)}
+              />
+            ))}
+          </div>
+          <h4>Occupational address (workplace)</h4>
+          <div className="grid2">
+            {t('House / building / flat*', 'occupationalAddress.houseNo')}
+            {t('Street*', 'occupationalAddress.streetName')}
+            {t('City*', 'occupationalAddress.city')}
+            {t('District*', 'occupationalAddress.district')}
+            <SelectField label="Region*" value={getPath(person, 'occupationalAddress.region')} options={GHANA_REGIONS} onSave={save('occupationalAddress.region')} error={p.issue(`${base}.occupationalAddress.region`)} />
+            {t('Digital address*', 'occupationalAddress.digitalAddress', { placeholder: 'GA-123-4567' })}
+          </div>
+        </>
+      )}
+      {(p.roles.some((r) => r.startsWith('Subscriber')) || person.beneficialOwner?.include === 'yes') && (
+        <details className="sub">
+          <summary><strong>Beneficial owner details (BO1 / BO2)</strong></summary>
+          <p className="meta">Shareholders at or above the company's threshold are listed on BO1 and get a BO2 sheet. Everything here has a default; fill in only what differs.</p>
+          <div className="grid2">
+            <SelectField label="Include on BO1/BO2" value={person.beneficialOwner?.include} options={['yes', 'no']} blank="Automatic (by shareholding)" onSave={save('beneficialOwner.include')} />
+            {t('Service address (default: residential)', 'beneficialOwner.serviceAddress', { wide: true })}
+            {t('Place of work and position (default: occupation)', 'beneficialOwner.placeOfWork')}
+            {t('Primary ID type (default: Ghana Card)', 'beneficialOwner.idType')}
+            {t('ID issuing country (default: Ghana)', 'beneficialOwner.idCountry')}
+            {t('Date became beneficial owner (default: signing date)', 'beneficialOwner.becameOwner', { type: 'date' })}
+            <SelectField label="Politically exposed person" value={person.beneficialOwner?.pep} options={PEP_STATUSES} blank="No" onSave={save('beneficialOwner.pep')} />
+          </div>
+          {person.beneficialOwner?.pep && person.beneficialOwner.pep !== 'no' && (
+            <div className="grid2">
+              <SelectField label="Connection to office holder" value={person.beneficialOwner.pepConnection} options={PEP_CONNECTIONS} onSave={save('beneficialOwner.pepConnection')} />
+              <SelectField label="Reason for PEP status" value={person.beneficialOwner.pepReason} options={PEP_REASONS} onSave={save('beneficialOwner.pepReason')} />
+              {t('Office holder: first name', 'beneficialOwner.holder.firstName')}
+              {t('Office holder: surname', 'beneficialOwner.holder.lastName')}
+              {t('Office holder: previous name', 'beneficialOwner.holder.previousName')}
+              {t('Office holder: date of birth', 'beneficialOwner.holder.dob', { type: 'date' })}
+              {t('Office holder: role title and office', 'beneficialOwner.holder.role', { wide: true })}
+            </div>
+          )}
+          <div className="grid2">
+            {t('Other securities issued by the company (description; blank = No)', 'beneficialOwner.otherSecurities', { wide: true })}
+            {t('Other control or ownership not shown above (description; blank = No)', 'beneficialOwner.otherControl', { wide: true })}
+          </div>
+          <div className="chips">
+            <CheckField label="Right of veto over company decisions" checked={person.beneficialOwner?.veto === true} onSave={(on) => void updatePerson(clientId, person.id, { beneficialOwner: { veto: on } } as never)} />
+            <CheckField label="Right to appoint or remove a majority of directors (default: yes above 50% of shares)" checked={person.beneficialOwner?.rightToAppoint === true} onSave={(on) => void updatePerson(clientId, person.id, { beneficialOwner: { rightToAppoint: on } } as never)} />
+          </div>
+        </details>
+      )}
+      <SignatureControl personId={person.id} />
+      <div className="row end">
+        <button className="danger" onClick={p.onRemove}>Remove person</button>
+      </div>
+    </details>
+  );
+}
+
+=== FILE: src/forms/tin/tin.test.ts ===
+import { readFileSync } from 'node:fs';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { checkReadiness } from '../../domain/readiness';
+import { peopleWithoutTin, tinFormGaps } from '../../domain/tinForm';
+import { validateMapping, type Mapping } from '../../engine/mapping';
+import { DEFAULT_PRINT } from '../../engine/printSettings';
+import { renderForm } from '../render';
+import { sampleCompanyClient, sampleSoleClient } from '../sample';
+import { formCopies } from '../types';
+import { tinForm } from './index';
+import { buildTinValues, motherNames, postalBoxes, splitHouse } from './values';
+
+const load = () => {
+  const pdf = new Uint8Array(readFileSync('public/forms/tin.pdf'));
+  const r = validateMapping(JSON.parse(readFileSync('public/forms/tin.mapping.json', 'utf8')));
+  if (!r.mapping) throw new Error(r.issues.join('; '));
+  return { pdf, mapping: r.mapping as Mapping };
+};
+
+describe('TIN mapping', () => {
+  const { mapping } = load();
+  it('maps exactly the catalogue keys', () => {
+    const keys = mapping.fields.map((m) => m.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.sort()).toEqual(tinForm.keys.map((k) => k.key).sort());
+  });
+  it('only produces mapped keys', () => {
+    const keys = new Set(mapping.fields.map((m) => m.key));
+    for (const doc of [tinForm.sampleClient(), (() => { const d = sampleSoleClient(); delete d.people[0]!.tin; return d; })()]) {
+      for (const c of formCopies(tinForm, doc)) expect(Object.keys(c.values).filter((k) => !keys.has(k))).toEqual([]);
+    }
+  });
+  it('keeps the comb widths the PDF defines', () => {
+    const g = (k: string) => mapping.fields.find((m) => m.key === k) as { cols: number };
+    expect(g('firstName').cols).toBe(37);
+    expect(g('dob').cols).toBe(10);
+    expect(g('id.number').cols).toBe(16);
+    expect(g('postal.number').cols).toBe(13);
+    expect(g('email').cols).toBe(36);
+  });
+});
+
+describe('helpers', () => {
+  it('splits a house number from a house name', () => {
+    expect(splitHouse('H/No 12')).toEqual({ number: 'H/NO 12', building: '' });
+    expect(splitHouse('H/NO 7 PALM AVENUE')).toEqual({ number: '', building: 'H/NO 7 PALM AVENUE' });
+    expect(splitHouse('Palm Court')).toEqual({ number: '', building: 'PALM COURT' });
+  });
+  it('splits a postal box into prefix and number boxes', () => {
+    expect(postalBoxes('P O BOX TK 123')).toBe('TK123');
+    expect(postalBoxes('P.O. Box 4567')).toBe('  4567');
+    expect(postalBoxes('PMB 12')).toBe('  12');
+  });
+  it("takes the mother's first and last word as first name and maiden name", () => {
+    expect(motherNames({ id: 'x', mothersFullName: 'Abena Serwaa Mensah' })).toEqual({ first: 'ABENA', maiden: 'MENSAH' });
+    expect(motherNames({ id: 'x', mothersFullName: 'Abena', tinForm: { mothersMaidenName: 'Boateng' } })).toEqual({ first: 'ABENA', maiden: 'BOATENG' });
+  });
+});
+
+describe('who gets a TIN form', () => {
+  it('one per person in the registration without a TIN', () => {
+    const doc = tinForm.sampleClient();
+    expect(peopleWithoutTin(doc).map((p) => p.id)).toEqual(['p1', 'p2', 'p3']);
+    doc.people[1]!.tin = 'GHA-111111111-1';
+    expect(peopleWithoutTin(doc).map((p) => p.id)).toEqual(['p1', 'p3']);
+    expect(formCopies(tinForm, doc)).toHaveLength(2);
+  });
+  it('a sole proprietor with a TIN needs none, and rendering says so', async () => {
+    const doc = sampleSoleClient();
+    expect(formCopies(tinForm, doc)).toHaveLength(0);
+    const { pdf, mapping } = load();
+    await expect(renderForm(tinForm, doc, pdf, mapping, { settings: DEFAULT_PRINT })).rejects.toThrow(/already has a TIN/);
+  });
+});
+
+describe('TIN values', () => {
+  const doc = tinForm.sampleClient();
+  const v = buildTinValues(doc, doc.people[0]!);
+  it('personal details', () => {
+    expect(v.firstName).toBe('KOFI');
+    expect(v.middleName).toBe('ASANTE');
+    expect(v.lastName).toBe('MENSAH');
+    expect(v['title.mr']).toBe(true);
+    expect(v['gender.male']).toBe(true);
+    expect(v['marital.single']).toBe(true);
+    expect(v['marital.married']).toBe(false);
+    expect(v.dob).toBe('14/05/1990');
+    expect(v.birthCountry).toBe('GHANA');
+    expect(v.birthRegion).toBe('WESTERN');
+    expect(v['mother.first']).toBe('ABENA');
+    expect(v['mother.maiden']).toBe('MENSAH');
+    expect(v['registered.no']).toBe(true);
+  });
+  it('identification, address and contact', () => {
+    expect(v['id.national']).toBe(true);
+    expect(v['id.number']).toBe('GHA-123456789-0');
+    expect(v['id.issueDate']).toBe('10/02/2020');
+    expect(v['res.houseNo']).toBe('');
+    expect(v['res.building']).toBe('H/NO 7 PALM AVENUE');
+    expect(v['res.street']).toBe('LIBERATION ROAD');
+    expect(v['postal.pobox']).toBe(true);
+    expect(v['postal.number']).toBe('TK123');
+    expect(v['postal.same']).toBeUndefined();
+    expect(v.mobile).toBe('0244123456');
+    expect(v['mobile.purpose']).toBe('P');
+    expect(v['declaration.date']).toBe('01/12/2026');
+  });
+  it('company people are employees of the company; no business section', () => {
+    expect(v['category.employee']).toBe(true);
+    expect(v['category.employer']).toBe('FRESH FOODS GHANA LTD');
+    expect(v['business.name']).toBeUndefined();
+    const second = buildTinValues(doc, doc.people[1]!);
+    expect(second['title.mrs']).toBe(true);
+    expect(second['postal.same']).toBe(true);
+    expect(second['marital.married']).toBe(true);
+  });
+  it('a sole proprietor fills the business section from the registration', () => {
+    const d = sampleSoleClient();
+    delete d.people[0]!.tin;
+    const s = buildTinValues(d, d.people[0]!);
+    expect(s['category.self']).toBe(true);
+    expect(s['business.name']).toBe('KOFI AND SONS FRESH FARM PRODUCE AND GENERAL MERCHANDISE');
+    expect(s['business.turnover']).toBe('50000');
+    expect(s['business.employees']).toBe('3');
+    expect(s['business.rgd.no']).toBe(true);
+    expect(s['business.street']).toBe('LIBERATION ROAD');
+  });
+  it('a foreign birth country prints N/A for region and district', () => {
+    const d = tinForm.sampleClient();
+    d.people[0]!.tinForm = { ...d.people[0]!.tinForm, birthCountry: 'Togo' };
+    const f = buildTinValues(d, d.people[0]!);
+    expect(f.birthCountry).toBe('TOGO');
+    expect(f.birthRegion).toBe('N/A');
+    expect(f.birthDistrict).toBe('N/A');
+    expect(tinFormGaps(d.people[0]!)).not.toContain('birth region and district');
+  });
+  it('title Miss and Dr use the OTHER box with the title written in', () => {
+    const d = tinForm.sampleClient();
+    d.people[1]!.title = 'Dr';
+    const f = buildTinValues(d, d.people[1]!);
+    expect(f['title.other']).toBe(true);
+    expect(f['title.specify']).toBe('DR');
+  });
+});
+
+describe('readiness hints', () => {
+  it('lists what the TIN form still needs for people without a TIN', () => {
+    const d = sampleCompanyClient();
+    const w = checkReadiness(d).warnings.filter((x) => x.path.endsWith('.tinForm'));
+    expect(w.length).toBeGreaterThan(0);
+    expect(w[0]!.message).toContain('marital status');
+    const full = tinForm.sampleClient();
+    expect(checkReadiness(full).warnings.filter((x) => x.path.endsWith('.tinForm'))).toEqual([]);
+  });
+});
+
+describe('rendering', () => {
+  it('prints 2 form pages per person (notes pages left out)', async () => {
+    const { pdf, mapping } = load();
+    const r = await renderForm(tinForm, tinForm.sampleClient(), pdf, mapping, { settings: DEFAULT_PRINT });
+    expect((await PDFDocument.load(r.bytes)).getPageCount()).toBe(6);
+    expect(r.copies).toBe(3);
+    expect(r.warnings.map((w) => `${w.key}: ${w.message}`)).toEqual([]);
+  });
+});
+

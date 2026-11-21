@@ -1,0 +1,1123 @@
+=== FILE: src/forms/formA/keys.ts ===
+import { SECTORS } from '../../schema/business';
+import type { KeyDef } from '../types';
+
+const grid = (key: string, label: string, section: string, page: number, cols: number, rows = 1): KeyDef => ({
+  key, label, type: 'grid', section, page, cols, rows,
+});
+const check = (key: string, label: string, section: string, page: number): KeyDef => ({
+  key, label, type: 'check', section, page,
+});
+
+/** Standard physical-address rows (17 boxes wide). */
+const address = (prefix: string, section: string, page: number, label: string, houseRows = 2, streetRows = 1): KeyDef[] => [
+  grid(`${prefix}.digitalAddress`, `${label}: Digital address`, section, page, 17),
+  grid(`${prefix}.houseNo`, `${label}: House / building / flat`, section, page, 17, houseRows),
+  grid(`${prefix}.street`, `${label}: Street name`, section, page, 17, streetRows),
+  grid(`${prefix}.city`, `${label}: City`, section, page, 17),
+  grid(`${prefix}.district`, `${label}: District`, section, page, 17),
+  grid(`${prefix}.region`, `${label}: Region`, section, page, 17),
+];
+
+/** Every value Form A (sole proprietorship) can take. Positions come from the mapping, not from here. */
+export const FORM_A_KEYS: KeyDef[] = [
+  grid('business.name', 'Business name', 'A', 0, 19, 11),
+
+  ...SECTORS.map((s) => check(`sector.${s}`, `Sector: ${s}`, 'B', 0)),
+  { key: 'sector.otherText', label: 'Sector: "Others" description', type: 'paragraph', section: 'B', page: 0, lines: 3 },
+
+  grid('isic.1', 'ISIC code 1', 'C', 0, 19),
+  grid('isic.2', 'ISIC code 2', 'C', 0, 19),
+  grid('isic.3', 'ISIC code 3', 'C', 0, 19),
+  { key: 'business.activityDescription', label: 'Business activities (if no ISIC code)', type: 'paragraph', section: 'C', page: 0, lines: 7 },
+  grid('commencement.date', 'Date of commencement (DDMMYYYY)', 'C', 0, 8),
+
+  grid('office.digitalAddress', 'Registered office: Digital address', 'D', 0, 17),
+  grid('office.houseNo', 'Registered office: House / building / flat', 'D', 0, 17, 2),
+  grid('office.street', 'Registered office: Street name', 'D', 0, 17),
+  grid('office.city', 'Registered office: City', 'D', 0, 17),
+  grid('office.district', 'Registered office: District', 'D', 1, 17),
+  grid('office.region', 'Registered office: Region', 'D', 1, 17),
+  check('premises.rented', 'Premises: Rented', 'D', 1),
+  check('premises.ownerOccupied', 'Premises: Owner occupied', 'D', 1),
+  check('premises.freeUse', 'Premises: Free use', 'D', 1),
+  check('premises.partRented.yes', 'Owner occupied, part rented: Yes', 'D', 1),
+  check('premises.partRented.no', 'Owner occupied, part rented: No', 'D', 1),
+  grid('landlord.name', 'Landlord name', 'D', 1, 17, 2),
+
+  check('principal.same', 'Principal place is the same as registered office (tick Yes)', 'E', 1),
+  ...address('principal', 'E', 1, 'Principal place', 2, 2),
+
+  grid('postal.careOf', 'Postal: C/O', 'G', 1, 17, 3),
+  check('postal.type.poBox', 'Postal: P O Box', 'G', 1),
+  check('postal.type.pmb', 'Postal: PMB', 'G', 1),
+  check('postal.type.dtd', 'Postal: DTD', 'G', 1),
+  grid('postal.number', 'Postal: Number', 'G', 1, 17),
+  grid('postal.town', 'Postal: Town', 'G', 1, 17),
+  grid('postal.region', 'Postal: Region', 'G', 1, 17),
+
+  grid('contact.phone1', 'Contact: Phone no 1', 'H', 1, 17),
+  grid('contact.phone2', 'Contact: Phone no 2', 'H', 1, 17),
+  grid('contact.mobile1', 'Contact: Mobile no 1', 'H', 1, 17),
+  grid('contact.mobile2', 'Contact: Mobile no 2', 'H', 1, 17),
+  grid('contact.fax', 'Contact: Fax', 'H', 1, 17),
+  grid('contact.email', 'Contact: Email', 'H', 1, 17),
+  grid('contact.website', 'Contact: Website', 'H', 1, 17),
+
+  check('proprietor.title.mr', 'Proprietor title: Mr', 'I', 1),
+  check('proprietor.title.mrs', 'Proprietor title: Mrs', 'I', 1),
+  check('proprietor.title.miss', 'Proprietor title: Miss', 'I', 1),
+  check('proprietor.title.ms', 'Proprietor title: Ms', 'I', 1),
+  check('proprietor.title.dr', 'Proprietor title: Dr', 'I', 1),
+  grid('proprietor.firstName', 'Proprietor: First name', 'I', 1, 17),
+  grid('proprietor.middleName', 'Proprietor: Middle name', 'I', 1, 17),
+  grid('proprietor.lastName', 'Proprietor: Last name', 'I', 1, 17),
+  grid('proprietor.formerName', 'Proprietor: Any former name', 'I', 1, 17),
+  check('proprietor.gender.male', 'Proprietor gender: Male', 'I', 1),
+  check('proprietor.gender.female', 'Proprietor gender: Female', 'I', 1),
+  grid('proprietor.dob', 'Proprietor: Date of birth (DDMMYYYY)', 'I', 1, 8),
+  grid('proprietor.nationality', 'Proprietor: Nationality', 'I', 2, 17),
+  grid('proprietor.occupation', 'Proprietor: Occupation', 'I', 2, 17),
+  grid('proprietor.mobile1', 'Proprietor: Mobile no 1', 'I', 2, 17),
+  grid('proprietor.mobile2', 'Proprietor: Mobile no 2', 'I', 2, 17),
+  grid('proprietor.fax', 'Proprietor: Fax', 'I', 2, 17),
+  grid('proprietor.email', 'Proprietor: Email', 'I', 2, 17),
+  grid('proprietor.tin', 'Proprietor: TIN', 'I', 2, 11),
+  grid('proprietor.ghanaCard', 'Proprietor: Ghana Card (after "GHA -")', 'I', 2, 11),
+
+  ...address('residential', 'J', 2, 'Residential', 2, 1),
+  grid('residential.country', 'Residential: Country', 'J', 2, 17),
+
+  grid('msme.revenue', 'Revenue envisaged', 'K', 2, 17),
+  grid('msme.employees', 'No. of employees envisaged', 'K', 2, 17),
+
+  check('bop.now', 'BOP: Apply now', 'L', 2),
+  check('bop.later', 'BOP: Apply later', 'L', 2),
+  check('bop.have', 'BOP: Already have', 'L', 2),
+  grid('bop.reference', 'BOP reference no.', 'L', 2, 17),
+
+  { key: 'declaration.name', label: 'Declaration: full name of applicant', type: 'text', section: 'M', page: 2 },
+];
+
+=== FILE: src/forms/formA/values.ts ===
+import type { ClientDoc } from '../../domain/client';
+import type { FormValues } from '../../engine/fillPdf';
+import type { DeepPartial } from '../../lib/types';
+import { SECTORS } from '../../schema/business';
+import type { soleProprietorshipSchema } from '../../schema/registration';
+import type { z } from 'zod';
+import { B, addressValues, dateBoxes, digitsOnly, fullName, ghanaCardTail, phone, tinBoxes } from '../helpers';
+
+type SoleDraft = DeepPartial<z.input<typeof soleProprietorshipSchema>>;
+
+/**
+ * Turn a client record into the values Form A takes. Works on half-filled drafts: whatever is
+ * missing is simply left blank (see checkReadiness for what is required).
+ */
+export function buildFormAValues(doc: ClientDoc): FormValues {
+  const reg = doc.registration as SoleDraft;
+  const p = doc.people.find((x) => x.id === reg.proprietorId);
+  const v: FormValues = {};
+
+  // A / B / C
+  v['business.name'] = B(reg.businessName);
+  for (const s of SECTORS) v[`sector.${s}`] = reg.sectors?.includes(s) ?? false;
+  v['sector.otherText'] = B(reg.otherSector);
+  (reg.isicCodes ?? []).slice(0, 3).forEach((code, i) => (v[`isic.${i + 1}`] = B(code)));
+  v['business.activityDescription'] = B(reg.activityDescription);
+  v['commencement.date'] = dateBoxes(reg.commencementDate);
+
+  // D registered office + premises
+  Object.assign(v, addressValues('office', reg.registeredOffice));
+  v['premises.rented'] = reg.ownership === 'Rented';
+  v['premises.ownerOccupied'] = reg.ownership === 'Owner Occupied';
+  v['premises.freeUse'] = reg.ownership === 'Free Use';
+  if (reg.ownership === 'Owner Occupied' && reg.partRented !== undefined) {
+    v['premises.partRented.yes'] = reg.partRented === true;
+    v['premises.partRented.no'] = reg.partRented === false;
+  }
+  v['landlord.name'] = reg.partRented ? B(reg.landlordName) : '';
+
+  // E principal place of business: ticked "Yes", or filled in when different
+  v['principal.same'] = reg.principalSameAsRegistered === true;
+  if (reg.principalSameAsRegistered === false) Object.assign(v, addressValues('principal', reg.principalPlace));
+
+  // G postal
+  if (reg.postal) {
+    v['postal.careOf'] = B(reg.postal.careOf);
+    v['postal.type.poBox'] = reg.postal.type === 'P O BOX';
+    v['postal.type.pmb'] = reg.postal.type === 'PMB';
+    v['postal.type.dtd'] = reg.postal.type === 'DTD';
+    v['postal.number'] = B(reg.postal.number);
+    v['postal.town'] = B(reg.postal.town);
+    v['postal.region'] = B(reg.postal.region);
+  }
+
+  // H contact
+  const c = reg.contact;
+  v['contact.phone1'] = phone(c?.phone1);
+  v['contact.phone2'] = phone(c?.phone2);
+  v['contact.mobile1'] = phone(c?.mobile1);
+  v['contact.mobile2'] = phone(c?.mobile2);
+  v['contact.fax'] = B(c?.fax);
+  v['contact.email'] = B(c?.email);
+  v['contact.website'] = B(c?.website);
+
+  // I proprietor
+  v['proprietor.title.mr'] = p?.title === 'Mr';
+  v['proprietor.title.mrs'] = p?.title === 'Mrs';
+  v['proprietor.title.miss'] = p?.title === 'Miss';
+  v['proprietor.title.ms'] = p?.title === 'Ms';
+  v['proprietor.title.dr'] = p?.title === 'Dr';
+  v['proprietor.firstName'] = B(p?.firstName);
+  v['proprietor.middleName'] = B(p?.middleName);
+  v['proprietor.lastName'] = B(p?.lastName);
+  v['proprietor.formerName'] = B(p?.formerName);
+  v['proprietor.gender.male'] = p?.gender === 'Male';
+  v['proprietor.gender.female'] = p?.gender === 'Female';
+  v['proprietor.dob'] = dateBoxes(p?.dob);
+  v['proprietor.nationality'] = B(p?.nationality);
+  v['proprietor.occupation'] = B(p?.occupation);
+  v['proprietor.mobile1'] = phone(p?.mobile1);
+  v['proprietor.mobile2'] = phone(p?.mobile2);
+  v['proprietor.email'] = B(p?.email);
+  v['proprietor.tin'] = tinBoxes(p?.tin);
+  v['proprietor.ghanaCard'] = ghanaCardTail(p?.ghanaCard);
+
+  // J residential address (the form's country line: all addresses here are Ghanaian)
+  Object.assign(v, addressValues('residential', p?.residential));
+  v['residential.country'] = p?.residential ? 'GHANA' : '';
+
+  // K / L
+  v['msme.revenue'] = digitsOnly(reg.revenueEnvisaged);
+  v['msme.employees'] = digitsOnly(reg.employeesEnvisaged);
+  v['bop.now'] = reg.bop === 'now';
+  v['bop.later'] = reg.bop === 'later';
+  v['bop.have'] = reg.bop === 'have';
+  v['bop.reference'] = B(reg.bopReference);
+
+  // M declaration (signature and date stay blank for the applicant)
+  v['declaration.name'] = fullName(p);
+
+  return v;
+}
+
+=== FILE: public/forms/form-a.mapping.json ===
+{
+ "form": "form-a",
+ "version": 1,
+ "fields": [
+  {"type":"grid","key":"business.name","page":0,"cols":19,"rows":11,"x":129.44,"cellW":18.48,"y":152.0,"cellH":14.52},
+  {"type":"check","key":"sector.Legal","page":0,"x":110.96,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Utilities","page":0,"x":110.96,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Tourism","page":0,"x":110.96,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Insurance","page":0,"x":110.96,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Agriculture","page":0,"x":110.96,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Oil and Gas","page":0,"x":110.96,"y":398.87,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Construction","page":0,"x":110.96,"y":413.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Telecom/ICT","page":0,"x":110.96,"y":427.93,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":203.36,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Education","page":0,"x":203.36,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Quarry / Mining","page":0,"x":203.36,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Entertainment","page":0,"x":203.36,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Food Industry","page":0,"x":203.36,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Manufacturing","page":0,"x":203.36,"y":398.87,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Pharmaceutical","page":0,"x":203.36,"y":413.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Security","page":0,"x":203.36,"y":427.93,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Media","page":0,"x":314.27,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Shipping & Port","page":0,"x":314.27,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Hospitality","page":0,"x":314.27,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Health Care","page":0,"x":314.27,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Securities/Brokers","page":0,"x":314.27,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Commerce/ Trading","page":0,"x":314.27,"y":398.87,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Banking and Finance","page":0,"x":314.27,"y":413.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Sanitation","page":0,"x":314.27,"y":427.93,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Transport/Aerospace","page":0,"x":462.16,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":462.16,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Fashion/Beautification","page":0,"x":462.16,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Refinery of Minerals","page":0,"x":462.16,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Others","page":0,"x":462.16,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"paragraph","key":"sector.otherText","page":0,"x":332.77,"y":398.87,"w":147.87,"lineH":14.53,"lines":3},
+  {"type":"grid","key":"isic.1","page":0,"cols":19,"x":129.44,"cellW":18.48,"y":486.01,"cellH":14.52},
+  {"type":"grid","key":"isic.2","page":0,"cols":19,"x":129.44,"cellW":18.48,"y":500.53,"cellH":14.52},
+  {"type":"grid","key":"isic.3","page":0,"cols":19,"x":129.44,"cellW":18.48,"y":515.05,"cellH":14.52},
+  {"type":"paragraph","key":"business.activityDescription","page":0,"x":18.54,"y":544.09,"w":462.1,"lineH":14.52,"lines":7},
+  {"type":"grid","key":"commencement.date","page":0,"cols":8,"x":166.4,"cellW":18.48,"y":645.76,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"office.digitalAddress","page":0,"cols":17,"x":166.4,"cellW":18.48,"y":689.34,"cellH":14.52},
+  {"type":"grid","key":"office.houseNo","page":0,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":703.86,"cellH":14.52},
+  {"type":"grid","key":"office.street","page":0,"cols":17,"x":166.4,"cellW":18.48,"y":732.9,"cellH":14.52},
+  {"type":"grid","key":"office.city","page":0,"cols":17,"x":166.4,"cellW":18.48,"y":747.42,"cellH":14.52},
+  {"type":"grid","key":"office.district","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":12.54,"cellH":14.52},
+  {"type":"grid","key":"office.region","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":27.06,"cellH":14.52},
+  {"type":"check","key":"premises.rented","page":1,"x":240.35,"y":41.58,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.ownerOccupied","page":1,"x":369.73,"y":41.58,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.freeUse","page":1,"x":462.16,"y":41.58,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.partRented.yes","page":1,"x":258.83,"y":56.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.partRented.no","page":1,"x":314.27,"y":56.1,"w":18.48,"h":14.52},
+  {"type":"grid","key":"landlord.name","page":1,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":85.14,"cellH":14.52},
+  {"type":"check","key":"principal.same","page":1,"x":277.31,"y":143.24,"w":18.48,"h":14.52},
+  {"type":"grid","key":"principal.digitalAddress","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":157.76,"cellH":14.52},
+  {"type":"grid","key":"principal.houseNo","page":1,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":172.28,"cellH":14.52},
+  {"type":"grid","key":"principal.street","page":1,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":201.32,"cellH":14.52},
+  {"type":"grid","key":"principal.city","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":230.36,"cellH":14.52},
+  {"type":"grid","key":"principal.district","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":244.88,"cellH":14.52},
+  {"type":"grid","key":"principal.region","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":259.4,"cellH":14.52},
+  {"type":"grid","key":"postal.careOf","page":1,"cols":17,"rows":3,"x":166.4,"cellW":18.48,"y":419.17,"cellH":14.52},
+  {"type":"check","key":"postal.type.poBox","page":1,"x":221.87,"y":462.73,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.pmb","page":1,"x":295.79,"y":462.73,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.dtd","page":1,"x":369.73,"y":462.73,"w":18.48,"h":14.52},
+  {"type":"grid","key":"postal.number","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":477.25,"cellH":14.52},
+  {"type":"grid","key":"postal.town","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":491.77,"cellH":14.52},
+  {"type":"grid","key":"postal.region","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":506.29,"cellH":14.52},
+  {"type":"grid","key":"contact.phone1","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":535.33,"cellH":14.55},
+  {"type":"grid","key":"contact.phone2","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":549.88,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile1","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":564.4,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile2","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":578.92,"cellH":14.52},
+  {"type":"grid","key":"contact.fax","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":593.44,"cellH":14.52},
+  {"type":"grid","key":"contact.email","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":607.96,"cellH":14.52},
+  {"type":"grid","key":"contact.website","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":622.48,"cellH":14.52},
+  {"type":"check","key":"proprietor.title.mr","page":1,"x":203.36,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.mrs","page":1,"x":277.31,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.miss","page":1,"x":351.25,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.ms","page":1,"x":406.69,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.dr","page":1,"x":462.16,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"grid","key":"proprietor.firstName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":666.04,"cellH":14.52},
+  {"type":"grid","key":"proprietor.middleName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":680.56,"cellH":14.54},
+  {"type":"grid","key":"proprietor.lastName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":695.1,"cellH":14.52},
+  {"type":"grid","key":"proprietor.formerName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":709.62,"cellH":14.52},
+  {"type":"check","key":"proprietor.gender.male","page":1,"x":203.36,"y":724.14,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.gender.female","page":1,"x":277.31,"y":724.14,"w":18.48,"h":14.52},
+  {"type":"grid","key":"proprietor.dob","page":1,"cols":8,"x":166.4,"cellW":18.48,"y":738.66,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"proprietor.nationality","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":12.54,"cellH":14.52},
+  {"type":"grid","key":"proprietor.occupation","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":27.06,"cellH":14.52},
+  {"type":"grid","key":"proprietor.mobile1","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":41.58,"cellH":14.52},
+  {"type":"grid","key":"proprietor.mobile2","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":56.1,"cellH":14.52},
+  {"type":"grid","key":"proprietor.fax","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":70.62,"cellH":14.52},
+  {"type":"grid","key":"proprietor.email","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":85.14,"cellH":14.52},
+  {"type":"grid","key":"proprietor.tin","page":2,"cols":13,"x":166.4,"cellW":18.48,"y":99.66,"cellH":14.52},
+  {"type":"grid","key":"proprietor.ghanaCard","page":2,"cols":11,"x":277.31,"cellW":18.48,"y":114.18,"cellH":14.52},
+  {"type":"grid","key":"residential.digitalAddress","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":157.76,"cellH":14.52},
+  {"type":"grid","key":"residential.houseNo","page":2,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":172.28,"cellH":14.52},
+  {"type":"grid","key":"residential.street","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":201.32,"cellH":14.52},
+  {"type":"grid","key":"residential.city","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":215.84,"cellH":14.52},
+  {"type":"grid","key":"residential.district","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":230.36,"cellH":14.52},
+  {"type":"grid","key":"residential.region","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":244.88,"cellH":14.52},
+  {"type":"grid","key":"residential.country","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":259.4,"cellH":14.52},
+  {"type":"grid","key":"msme.revenue","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":288.47,"cellH":14.52},
+  {"type":"grid","key":"msme.employees","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":302.99,"cellH":14.52},
+  {"type":"check","key":"bop.now","page":2,"x":166.4,"y":332.03,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.later","page":2,"x":295.79,"y":332.03,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.have","page":2,"x":425.2,"y":332.03,"w":18.48,"h":14.52},
+  {"type":"grid","key":"bop.reference","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":346.55,"cellH":14.52},
+  {"type":"text","key":"declaration.name","page":2,"x":48.5,"y":413.3,"w":254.2,"h":12}
+ ]
+}
+
+=== FILE: src/App.tsx ===
+import { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from './db/db';
+import { createClient, deleteClient } from './db/clients';
+import { exportBackup, importBackup } from './db/backup';
+import { checkReadiness } from './domain/readiness';
+import type { RegistrationKind } from './schema/registration';
+import { CalibratePage } from './features/calibrate/CalibratePage';
+import { ClientPage } from './features/client/ClientPage';
+
+/**
+ * Phase 1 shell: proves the schema, database, readiness check and backup work end to end.
+ * The real intake and form screens arrive in Phases 3 to 5.
+ */
+export function App() {
+  const [view, setView] = useState<'clients' | 'calibrate'>('clients');
+  const [openId, setOpenId] = useState<string | null>(null);
+  return (
+    <div className={`wrap ${view === 'calibrate' ? 'wide' : ''}`}>
+      <nav className="nav">
+        <button className={view === 'clients' ? 'on' : ''} onClick={() => setView('clients')}>Clients</button>
+        <button className={view === 'calibrate' ? 'on' : ''} onClick={() => setView('calibrate')}>Calibrate forms</button>
+      </nav>
+      {view === 'calibrate' ? <CalibratePage /> : openId ? <ClientPage id={openId} onBack={() => setOpenId(null)} /> : <ClientsPage onOpen={setOpenId} />}
+    </div>
+  );
+}
+
+function ClientsPage({ onOpen }: { onOpen: (id: string) => void }) {
+  const clients = useLiveQuery(() => db.clients.orderBy('updatedAt').reverse().toArray(), []);
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState<RegistrationKind>('sole');
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function onCreate() {
+    const c = await createClient(kind, label);
+    setLabel('');
+    onOpen(c.id);
+  }
+
+  async function onExport() {
+    const json = await exportBackup();
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bizreg-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMessage({ text: 'Backup downloaded. It contains personal data: keep it somewhere safe.' });
+  }
+
+  async function onImport(file: File) {
+    try {
+      const r = await importBackup(await file.text(), 'merge');
+      setMessage({ text: `Imported: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged.` });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Import failed', bad: true });
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  return (
+    <>
+      <header>
+        <h1>BizReg Filler</h1>
+        <p>Data stays on this device.</p>
+      </header>
+
+      <section className="card">
+        <div className="row">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Client / business name"
+            onKeyDown={(e) => e.key === 'Enter' && onCreate()}
+          />
+          <select value={kind} onChange={(e) => setKind(e.target.value as RegistrationKind)}>
+            <option value="sole">Sole proprietorship (Form A)</option>
+            <option value="company">Company with shares (Form 3)</option>
+          </select>
+          <button onClick={onCreate}>Add client</button>
+        </div>
+      </section>
+
+      {clients?.length === 0 && <p className="meta">No clients yet.</p>}
+      {clients?.map((c) => {
+        const r = checkReadiness(c);
+        return (
+          <article className="card client" key={c.id}>
+            <div>
+              <h3>{c.label}</h3>
+              <div className="meta">
+                {c.kind === 'sole' ? 'Form A' : 'Form 3'} · {c.people.length} people ·{' '}
+                <span className="pill">{c.status}</span>
+              </div>
+              <div className="meta">
+                {r.ready ? (
+                  <span className="ok">Ready to print</span>
+                ) : (
+                  <span className="bad">{r.errors.length} missing/invalid</span>
+                )}
+                {r.warnings.length > 0 && <span className="warn"> · {r.warnings.length} to check</span>}
+              </div>
+            </div>
+            <div className="row">
+              <button onClick={() => onOpen(c.id)}>Open</button>
+              <button className="danger" onClick={() => confirm(`Delete "${c.label}"?`) && deleteClient(c.id)}>
+                Delete
+              </button>
+            </div>
+          </article>
+        );
+      })}
+
+      <section className="card">
+        <div className="row">
+          <button className="ghost" onClick={onExport}>Export backup</button>
+          <button className="ghost" onClick={() => fileRef.current?.click()}>Import backup</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={(e) => e.target.files?.[0] && onImport(e.target.files[0])}
+          />
+        </div>
+        {message && <p className={`msg ${message.bad ? 'bad' : ''}`}>{message.text}</p>}
+      </section>
+    </>
+  );
+}
+
+=== FILE: src/features/client/ClientPage.tsx ===
+import { useLiveQuery } from 'dexie-react-hooks';
+import { addPerson, getClient, patchClient, removePerson } from '../../db/clients';
+import { checkReadiness } from '../../domain/readiness';
+import { PersonEditor } from './PersonEditor';
+import { PrintPanel } from './PrintPanel';
+import { RegistrationEditor } from './RegistrationEditor';
+
+export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
+  const doc = useLiveQuery(() => getClient(id), [id]);
+  if (!doc) return <p className="meta">Loading…</p>;
+  const r = checkReadiness(doc);
+  const issues = [...r.errors, ...r.warnings];
+  const issue = (path: string) => r.errors.find((i) => i.path === path) ?? issues.find((i) => i.path === path);
+  const reg = doc.registration as { proprietorId?: string };
+
+  return (
+    <>
+      <div className="row">
+        <button className="ghost" onClick={onBack}>← Clients</button>
+        <input
+          key={doc.label}
+          defaultValue={doc.label}
+          onBlur={(e) => e.target.value !== doc.label && void patchClient(doc.id, { label: e.target.value })}
+        />
+        <select value={doc.status} onChange={(e) => void patchClient(doc.id, { status: e.target.value as typeof doc.status })}>
+          <option value="draft">Draft</option><option value="printed">Printed</option><option value="filed">Filed</option>
+        </select>
+      </div>
+
+      <h2>People</h2>
+      {doc.people.map((p, i) => (
+        <PersonEditor
+          key={p.id}
+          clientId={doc.id}
+          person={p}
+          index={i}
+          issue={issue}
+          roles={doc.kind === 'sole' && reg.proprietorId === p.id ? ['Proprietor'] : []}
+          onRemove={() => confirm('Remove this person?') && void removePerson(doc.id, p.id)}
+        />
+      ))}
+      <button className="ghost" onClick={() => void addPerson(doc.id)}>+ Add person</button>
+
+      {doc.kind === 'sole' ? <RegistrationEditor doc={doc} issue={issue} /> : <p className="meta">Company details arrive in Phase 5.</p>}
+      <PrintPanel doc={doc} />
+    </>
+  );
+}
+
+=== FILE: src/features/client/fields.tsx ===
+import type { ReactNode } from 'react';
+import type { Issue } from '../../domain/readiness';
+
+/** Build a nested object from a dotted path: nest('a.b', 1) -> { a: { b: 1 } }. */
+export function nest(path: string, value: unknown): Record<string, unknown> {
+  return path
+    .split('.')
+    .reverse()
+    .reduce<unknown>((acc, k) => ({ [k]: acc }), value) as Record<string, unknown>;
+}
+
+export function getPath(obj: unknown, path: string): unknown {
+  return path.split('.').reduce<unknown>((o, k) => (o && typeof o === 'object' ? (o as Record<string, unknown>)[k] : undefined), obj);
+}
+
+export type IssueFor = (path: string) => Issue | undefined;
+
+export function Field({ label, error, wide, children }: { label: string; error?: Issue; wide?: boolean; children: ReactNode }) {
+  return (
+    <label className={`fld ${wide ? 'wide' : ''}`}>
+      <span>{label}</span>
+      {children}
+      {error && <em className="err">{error.message}</em>}
+    </label>
+  );
+}
+
+/** Saves on blur, so typing never fights a database round-trip. */
+export function TextField(p: {
+  label: string;
+  value: unknown;
+  onSave: (v: string) => void;
+  error?: Issue;
+  type?: 'text' | 'date' | 'number' | 'email' | 'tel';
+  wide?: boolean;
+  placeholder?: string;
+}) {
+  const v = p.value === undefined || p.value === null ? '' : String(p.value);
+  return (
+    <Field label={p.label} error={p.error} wide={p.wide}>
+      <input
+        key={v}
+        type={p.type ?? 'text'}
+        defaultValue={v}
+        placeholder={p.placeholder}
+        onBlur={(e) => e.target.value !== v && p.onSave(e.target.value)}
+      />
+    </Field>
+  );
+}
+
+export function TextArea(p: { label: string; value: unknown; onSave: (v: string) => void; error?: Issue }) {
+  const v = typeof p.value === 'string' ? p.value : '';
+  return (
+    <Field label={p.label} error={p.error} wide>
+      <textarea key={v} rows={4} defaultValue={v} onBlur={(e) => e.target.value !== v && p.onSave(e.target.value)} />
+    </Field>
+  );
+}
+
+export function SelectField(p: {
+  label: string;
+  value: unknown;
+  options: readonly string[];
+  onSave: (v: string) => void;
+  error?: Issue;
+  blank?: string;
+}) {
+  return (
+    <Field label={p.label} error={p.error}>
+      <select value={typeof p.value === 'string' ? p.value : ''} onChange={(e) => p.onSave(e.target.value)}>
+        <option value="">{p.blank ?? 'Choose…'}</option>
+        {p.options.map((o) => (
+          <option key={o}>{o}</option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+export function CheckField(p: { label: string; checked: boolean; onSave: (v: boolean) => void }) {
+  return (
+    <label className="chk">
+      <input type="checkbox" checked={p.checked} onChange={(e) => p.onSave(e.target.checked)} />
+      {p.label}
+    </label>
+  );
+}
+
+=== FILE: src/features/client/PersonEditor.tsx ===
+import type { PersonDraft } from '../../domain/client';
+import { updatePerson } from '../../db/clients';
+import { GENDERS, GHANA_REGIONS, TITLES } from '../../schema/common';
+import { personLabel } from '../../schema/person';
+import { SelectField, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+
+export function PersonEditor(p: {
+  clientId: string;
+  person: PersonDraft;
+  index: number;
+  roles: string[];
+  issue: (path: string) => ReturnType<IssueFor>;
+  onRemove: () => void;
+}) {
+  const { person, clientId } = p;
+  const base = `people[${p.index}]`;
+  const save = (path: string) => (v: string) => void updatePerson(clientId, person.id, nest(path, clean(v)) as never);
+  const t = (label: string, path: string, extra: { type?: 'date' | 'email' | 'tel'; wide?: boolean; placeholder?: string } = {}) => (
+    <TextField label={label} value={getPath(person, path)} onSave={save(path)} error={p.issue(`${base}.${path}`)} {...extra} />
+  );
+  const noTin = !person.tin;
+  return (
+    <details className="card person" open={!person.firstName}>
+      <summary>
+        <strong>{personLabel(person) || 'New person'}</strong>
+        {p.roles.map((r) => (
+          <span className="pill" key={r}>{r}</span>
+        ))}
+      </summary>
+      <div className="grid2">
+        <SelectField label="Title*" value={person.title} options={TITLES} onSave={save('title')} error={p.issue(`${base}.title`)} />
+        <SelectField label="Gender*" value={person.gender} options={GENDERS} onSave={save('gender')} error={p.issue(`${base}.gender`)} />
+        {t('First name*', 'firstName')}
+        {t('Middle name', 'middleName')}
+        {t('Last name*', 'lastName')}
+        {t('Former name', 'formerName')}
+        {t('Date of birth*', 'dob', { type: 'date' })}
+        {t('Place of birth*', 'placeOfBirth')}
+        {t('Nationality*', 'nationality')}
+        {t('Occupation*', 'occupation')}
+        {t('Ghana Card No.*', 'ghanaCard', { placeholder: 'GHA-000000000-0' })}
+        {t('TIN (blank = none)', 'tin')}
+        {t('Mobile 1*', 'mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'mobile2', { type: 'tel' })}
+        {t('Email*', 'email', { type: 'email' })}
+        {t("Mother's full name (GRA TIN form)", 'mothersFullName')}
+      </div>
+      {noTin && <p className="meta warn">No TIN: the form says "Fill the GRA TIN form attached".</p>}
+      <h4>Residential address</h4>
+      <div className="grid2">
+        {t('House / building / flat*', 'residential.houseNo')}
+        {t('Landmark', 'residential.landmark')}
+        {t('Street*', 'residential.streetName')}
+        {t('City*', 'residential.city')}
+        {t('District*', 'residential.district')}
+        <SelectField label="Region*" value={getPath(person, 'residential.region')} options={GHANA_REGIONS} onSave={save('residential.region')} error={p.issue(`${base}.residential.region`)} />
+        {t('Digital address*', 'residential.digitalAddress', { placeholder: 'GA-123-4567' })}
+      </div>
+      <div className="row end">
+        <button className="danger" onClick={p.onRemove}>Remove person</button>
+      </div>
+    </details>
+  );
+}
+
+=== FILE: src/features/client/PrintPanel.tsx ===
+import { useEffect, useRef, useState } from 'react';
+import type { ClientDoc } from '../../domain/client';
+import { checkReadiness } from '../../domain/readiness';
+import { makeAlignmentSheet } from '../../engine/alignmentSheet';
+import { fillForm, type FillWarning } from '../../engine/fillPdf';
+import { loadMapping, loadPdfBytes } from '../../engine/mappingStore';
+import { DEFAULT_PRINT, loadPrintSettings, savePrintSettings, type PrintSettings } from '../../engine/printSettings';
+import { FORMS } from '../../forms/registry';
+
+function download(bytes: Uint8Array, name: string) {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function PrintPanel({ doc }: { doc: ClientDoc }) {
+  const form = FORMS.find((f) => f.kind === doc.kind);
+  const [settings, setSettings] = useState<PrintSettings>(DEFAULT_PRINT);
+  const [loaded, setLoaded] = useState(false);
+  const [url, setUrl] = useState<string>();
+  const [warnings, setWarnings] = useState<FillWarning[]>([]);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const bytes = useRef<Uint8Array | undefined>(undefined);
+  const readiness = checkReadiness(doc);
+
+  useEffect(() => {
+    if (form) void loadPrintSettings(form.id).then((s) => { setSettings(s); setLoaded(true); });
+  }, [form]);
+
+  if (!form) return <section className="card"><h3>Print</h3><p className="meta">Form 3 printing arrives in Phase 5.</p></section>;
+
+  const patch = (p: Partial<PrintSettings>) => {
+    const next = { ...settings, ...p };
+    setSettings(next);
+    void savePrintSettings(form.id, next);
+  };
+
+  async function generate() {
+    if (!form) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const [pdf, mapping] = await Promise.all([loadPdfBytes(form.pdfUrl), loadMapping(form)]);
+      const r = await fillForm(pdf, mapping, form.buildValues(doc), { settings });
+      bytes.current = r.bytes;
+      setWarnings(r.warnings);
+      setUrl((old) => {
+        if (old) URL.revokeObjectURL(old);
+        return URL.createObjectURL(new Blob([r.bytes as BlobPart], { type: 'application/pdf' }));
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const safe = (doc.label || form.id).replace(/[^\w-]+/g, '_');
+  const num = (k: 'offsetX' | 'offsetY' | 'scale', label: string, step: number) => (
+    <label className="num">
+      {label}
+      <input type="number" step={step} value={settings[k]} onChange={(e) => patch({ [k]: Number(e.target.value) || (k === 'scale' ? 1 : 0) })} />
+    </label>
+  );
+
+  return (
+    <section className="card">
+      <h3>Fill & print: {form.title}</h3>
+      {readiness.ready ? (
+        <p className="ok">Everything the form requires is filled in.</p>
+      ) : (
+        <details>
+          <summary className="bad">{readiness.errors.length} required item(s) missing: you can still print a draft</summary>
+          <ul className="issues">
+            {readiness.errors.map((i, n) => (
+              <li key={n}>{i.who ? `${i.who}: ` : ''}{i.path.replace(/^registration\./, '')} · {i.message}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {readiness.warnings.length > 0 && (
+        <ul className="issues warn">
+          {readiness.warnings.map((i, n) => (<li key={n}>{i.who ? `${i.who}: ` : ''}{i.message}</li>))}
+        </ul>
+      )}
+      <div className="row">
+        <label className="num">Paper
+          <select value={settings.paper} onChange={(e) => patch({ paper: e.target.value as PrintSettings['paper'] })}>
+            <option value="a4">A4 (fit)</option><option value="letter">Letter</option><option value="original">Original size</option>
+          </select>
+        </label>
+        <label className="num">Output
+          <select value={settings.mode} onChange={(e) => patch({ mode: e.target.value as PrintSettings['mode'] })}>
+            <option value="merged">Form + text</option><option value="overlay">Text only (pre-printed form)</option>
+          </select>
+        </label>
+        {num('offsetX', 'Shift right (pt)', 0.5)}
+        {num('offsetY', 'Shift down (pt)', 0.5)}
+        {num('scale', 'Scale', 0.005)}
+      </div>
+      <div className="row">
+        <button disabled={busy || !loaded} onClick={generate}>{busy ? 'Working…' : 'Preview'}</button>
+        <button className="ghost" disabled={!bytes.current} onClick={() => bytes.current && download(bytes.current, `${safe}-${form.id}.pdf`)}>Download PDF</button>
+        <button className="ghost" onClick={async () => download(await makeAlignmentSheet(settings), 'alignment-sheet.pdf')}>Alignment sheet</button>
+      </div>
+      <p className="meta">Print the alignment sheet at 100% / "actual size" first, hold it over a printed form against a light, and use the shift boxes until it lines up.</p>
+      {error && <p className="bad">{error}</p>}
+      {warnings.length > 0 && (
+        <ul className="issues warn">{warnings.map((w, n) => (<li key={n}>{w.key}: {w.message}</li>))}</ul>
+      )}
+      {url && <iframe className="preview" title="Preview" src={url} />}
+    </section>
+  );
+}
+
+=== FILE: src/features/client/RegistrationEditor.tsx ===
+import type { ClientDoc } from '../../domain/client';
+import { updateRegistration } from '../../db/clients';
+import { GHANA_REGIONS } from '../../schema/common';
+import { BOP_CHOICES, SECTORS } from '../../schema/business';
+import { POSTAL_TYPES } from '../../schema/address';
+import { OWNERSHIP } from '../../schema/registration';
+import { personLabel } from '../../schema/person';
+import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
+const BOP_LABEL: Record<string, string> = { now: 'Apply for BOP now', later: 'Apply for BOP later', have: 'Already have a BOP' };
+
+/** Form A registration details. Company (Form 3) fields arrive in Phase 5. */
+export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+  const reg = doc.registration as Record<string, unknown>;
+  const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
+  const err = (path: string) => issue(`registration.${path}`);
+  const t = (label: string, path: string, o: { type?: 'date' | 'number' | 'email' | 'tel'; wide?: boolean; numeric?: boolean; placeholder?: string } = {}) => (
+    <TextField
+      label={label}
+      value={getPath(reg, path)}
+      type={o.type}
+      wide={o.wide}
+      placeholder={o.placeholder}
+      error={err(path)}
+      onSave={(v) => set(path, o.numeric ? num(v) : clean(v))}
+    />
+  );
+  const addr = (base: string) => (
+    <div className="grid2">
+      {t('House / building / flat*', `${base}.houseNo`)}
+      {t('Landmark', `${base}.landmark`)}
+      {t('Street*', `${base}.streetName`)}
+      {t('City*', `${base}.city`)}
+      {t('District*', `${base}.district`)}
+      <SelectField label="Region*" value={getPath(reg, `${base}.region`)} options={GHANA_REGIONS} onSave={(v) => set(`${base}.region`, clean(v))} error={err(`${base}.region`)} />
+      {t('Digital address*', `${base}.digitalAddress`, { placeholder: 'GA-123-4567' })}
+    </div>
+  );
+  const sectors = (reg.sectors as string[] | undefined) ?? [];
+  const isic = ((reg.isicCodes as string[] | undefined) ?? []).join(', ');
+  const same = reg.principalSameAsRegistered === true;
+  const owner = reg.ownership === 'Owner Occupied';
+  const proprietors = doc.people.map((p) => p.id);
+
+  return (
+    <section className="card">
+      <h3>Business details (Form A)</h3>
+      <div className="grid2">
+        {t('Business name*', 'businessName', { wide: true })}
+        {t('Date of commencement*', 'commencementDate', { type: 'date' })}
+        <label className="fld">
+          <span>Proprietor*</span>
+          <select value={(reg.proprietorId as string) ?? ''} onChange={(e) => set('proprietorId', clean(e.target.value))}>
+            <option value="">Choose…</option>
+            {proprietors.map((id) => (
+              <option key={id} value={id}>{personLabel(doc.people.find((p) => p.id === id)) || '(unnamed)'}</option>
+            ))}
+          </select>
+          {err('proprietorId') && <em className="err">{err('proprietorId')!.message}</em>}
+        </label>
+      </div>
+
+      <h4>Sector(s)*</h4>
+      <div className="chips">
+        {SECTORS.map((s) => (
+          <CheckField key={s} label={s} checked={sectors.includes(s)} onSave={(on) => set('sectors', on ? [...sectors, s] : sectors.filter((x) => x !== s))} />
+        ))}
+      </div>
+      {sectors.includes('Others') && <div className="grid2">{t('Other sector (write-in)', 'otherSector', { wide: true })}</div>}
+      {err('sectors') && <em className="err">{err('sectors')!.message}</em>}
+
+      <h4>Principal activities</h4>
+      <div className="grid2">
+        <TextField
+          label="ISIC codes (4 digits, up to 3, comma-separated)"
+          value={isic}
+          wide
+          error={err('isicCodes')}
+          onSave={(v) => set('isicCodes', v.split(/[\s,;]+/).filter(Boolean))}
+        />
+        <TextArea label="Brief description of business activities (if no ISIC code)" value={reg.activityDescription} onSave={(v) => set('activityDescription', clean(v))} error={err('activityDescription')} />
+      </div>
+
+      <h4>Registered office</h4>
+      {addr('registeredOffice')}
+      <div className="grid2">
+        <SelectField label="Ownership of premises*" value={reg.ownership} options={OWNERSHIP} onSave={(v) => set('ownership', clean(v))} error={err('ownership')} />
+        {owner && (
+          <>
+            <CheckField label="Part of it is rented out" checked={reg.partRented === true} onSave={(on) => set('partRented', on)} />
+            {reg.partRented === true && t('Landlord / tenant details', 'landlordName', { wide: true })}
+          </>
+        )}
+      </div>
+
+      <h4>Principal place of business</h4>
+      <CheckField label="Same as registered office" checked={same} onSave={(on) => set('principalSameAsRegistered', on)} />
+      {reg.principalSameAsRegistered === false && addr('principalPlace')}
+
+      <h4>Postal address</h4>
+      <div className="grid2">
+        {t('C/O', 'postal.careOf')}
+        <SelectField label="Type*" value={getPath(reg, 'postal.type')} options={POSTAL_TYPES} onSave={(v) => set('postal.type', clean(v))} error={err('postal.type')} />
+        {t('Number*', 'postal.number')}
+        {t('Town*', 'postal.town')}
+        <SelectField label="Region*" value={getPath(reg, 'postal.region')} options={GHANA_REGIONS} onSave={(v) => set('postal.region', clean(v))} error={err('postal.region')} />
+      </div>
+
+      <h4>Business contact</h4>
+      <div className="grid2">
+        {t('Email*', 'contact.email', { type: 'email' })}
+        {t('Mobile 1*', 'contact.mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'contact.mobile2', { type: 'tel' })}
+        {t('Phone 1', 'contact.phone1', { type: 'tel' })}
+        {t('Phone 2', 'contact.phone2', { type: 'tel' })}
+        {t('Fax', 'contact.fax')}
+        {t('Website', 'contact.website')}
+      </div>
+
+      <h4>MSME and BOP</h4>
+      <div className="grid2">
+        {t('Revenue envisaged (GHS)*', 'revenueEnvisaged', { numeric: true, type: 'number' })}
+        {t('Employees envisaged*', 'employeesEnvisaged', { numeric: true, type: 'number' })}
+        <label className="fld">
+          <span>Business operating permit*</span>
+          <select value={(reg.bop as string) ?? ''} onChange={(e) => set('bop', clean(e.target.value))}>
+            <option value="">Choose…</option>
+            {BOP_CHOICES.map((b) => (
+              <option key={b} value={b}>{BOP_LABEL[b]}</option>
+            ))}
+          </select>
+          {err('bop') && <em className="err">{err('bop')!.message}</em>}
+        </label>
+        {reg.bop === 'have' && t('BOP reference no.', 'bopReference')}
+      </div>
+    </section>
+  );
+}
+
+=== FILE: src/index.css ===
+:root {
+  --green: #14532d;
+  --bg: #f6f7f5;
+  --card: #ffffff;
+  --line: #d9ded8;
+  --text: #1c211d;
+  --muted: #5d675f;
+  --bad: #b42318;
+  --warn: #946200;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+header h1 { margin: 0; font-size: 1.4rem; color: var(--green); }
+header p { margin: 4px 0 16px; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+input { flex: 1; min-width: 160px; }
+button { cursor: pointer; background: var(--green); color: #fff; border-color: var(--green); }
+button.ghost { background: #fff; color: var(--green); }
+button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
+.client { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.client h3 { margin: 0 0 2px; font-size: 1rem; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.pill { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--green); }
+.msg { margin: 8px 0 0; font-size: 0.9rem; }
+
+/* ---- navigation ---- */
+.nav { display: flex; gap: 6px; margin-bottom: 12px; }
+.nav button { background: #fff; color: var(--green); }
+.nav button.on { background: var(--green); color: #fff; }
+.wrap.wide { max-width: none; padding: 8px 12px; }
+.ghost-btn { cursor: pointer; padding: 8px 10px; border: 1px solid var(--green); color: var(--green); border-radius: 8px; background: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- calibration tool ---- */
+.cal { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start; }
+.cal-stage { min-width: 0; overflow: auto; max-height: calc(100vh - 90px); }
+.cal-bar { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0; }
+.cal-bar select { max-width: 280px; }
+.cal-page { position: relative; margin-top: 8px; box-shadow: 0 0 0 1px var(--line); }
+.cal-page canvas, .cal-page svg { position: absolute; left: 0; top: 0; }
+.cal-page svg.armed { cursor: crosshair; }
+.cal-side { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 90px); }
+.cal-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; min-height: 120px; flex: 1; }
+.cal-section { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 6px 8px 2px; background: #f0f3ef; position: sticky; top: 0; }
+.cal-key { display: block; width: 100%; text-align: left; background: #fff; color: var(--text); border: 0; border-bottom: 1px solid #eef1ed; border-radius: 0; padding: 5px 8px; font-size: 0.85rem; }
+.cal-key.on { background: #e7f3ea; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.num { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--muted); }
+.num input { min-width: 0; width: 100%; padding: 4px 6px; }
+.nudge { align-items: center; }
+.cal-preview { position: fixed; inset: 3vh 3vw; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cal-preview iframe { flex: 1; border: 0; }
+input[type='checkbox'], input[type='range'], input[type='file'] { flex: none; min-width: 0; padding: 0; }
+.cal-bar label, .cal .row label { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Client detail */
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 8px 0; }
+@media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+.fld { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
+.fld.wide { grid-column: 1 / -1; }
+.fld input, .fld select, .fld textarea { font: inherit; color: var(--text); width: 100%; flex: none; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.err { color: var(--bad); font-style: normal; font-size: 0.75rem; }
+.chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 10px; }
+.chk { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
+.chk input { flex: none; width: auto; min-width: 0; }
+.person summary { cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+h4 { margin: 14px 0 4px; color: var(--green); font-size: 0.9rem; }
+.issues { margin: 6px 0; padding-left: 18px; font-size: 0.82rem; }
+.issues.warn { color: var(--warn); }
+iframe.preview { width: 100%; height: 80vh; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+
+=== FILE: src/forms/formA/formA.test.ts ===
+import { describe, expect, it } from 'vitest';
+import type { ClientDoc } from '../../domain/client';
+import { sampleSoleClient } from '../sample';
+import { FORM_A_KEYS } from './keys';
+import { buildFormAValues } from './values';
+
+describe('Form A key list', () => {
+  it('has unique keys', () => {
+    const keys = FORM_A_KEYS.map((k) => k.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe('buildFormAValues', () => {
+  const v = buildFormAValues(sampleSoleClient());
+
+  it('writes text in block capitals', () => {
+    expect(v['business.name']).toBe('KOFI AND SONS FRESH FARM PRODUCE AND GENERAL MERCHANDISE');
+    expect(v['proprietor.firstName']).toBe('KOFI');
+    expect(v['contact.email']).toBe('INFO@KOFIFRESH.EXAMPLE.COM');
+    expect(v['declaration.name']).toBe('KOFI ASANTE MENSAH');
+  });
+
+  it('formats identifiers for the boxes', () => {
+    expect(v['proprietor.ghanaCard']).toBe('123456789-0');
+    expect(v['proprietor.tin']).toBe('GHA1234567890');
+    expect(v['proprietor.dob']).toBe('14051990');
+    expect(v['commencement.date']).toBe('01122026');
+    expect(v['office.digitalAddress']).toBe('WS-143-6447');
+    expect(v['proprietor.mobile1']).toBe('0244123456');
+    expect(v['msme.revenue']).toBe('50000');
+    expect(v['msme.employees']).toBe('3');
+  });
+
+  it('sets the right tick boxes', () => {
+    expect(v['sector.Food Industry']).toBe(true);
+    expect(v['sector.Commerce/ Trading']).toBe(true);
+    expect(v['sector.Legal']).toBe(false);
+    expect(v['proprietor.title.mr']).toBe(true);
+    expect(v['proprietor.title.mrs']).toBe(false);
+    expect(v['proprietor.gender.male']).toBe(true);
+    expect(v['premises.rented']).toBe(true);
+    expect(v['bop.later']).toBe(true);
+    expect(v['bop.now']).toBe(false);
+    expect(v['principal.same']).toBe(true);
+    expect(v['postal.type.poBox']).toBe(true);
+  });
+
+  it('leaves the principal place blank when it is the same as the registered office', () => {
+    expect(v['principal.houseNo']).toBeUndefined();
+  });
+
+  it('fills the principal place when it differs', () => {
+    const doc = sampleSoleClient();
+    Object.assign(doc.registration, {
+      principalSameAsRegistered: false,
+      principalPlace: { houseNo: 'Plot 9', streetName: 'Market Rd', city: 'Tarkwa', district: 'Tarkwa-Nsuaem', region: 'Western', digitalAddress: 'ws0010002' },
+    });
+    const w = buildFormAValues(doc);
+    expect(w['principal.same']).toBe(false);
+    expect(w['principal.houseNo']).toBe('PLOT 9');
+    expect(w['principal.digitalAddress']).toBe('WS-001-0002');
+  });
+
+  it('leaves the TIN boxes empty when the proprietor has none', () => {
+    const doc = sampleSoleClient();
+    delete doc.people[0]!.tin;
+    const w = buildFormAValues(doc);
+    expect(w['proprietor.tin']).toBe('');
+  });
+
+  it('records part-rented landlord details only for owner-occupied premises', () => {
+    const doc = sampleSoleClient();
+    Object.assign(doc.registration, { ownership: 'Owner Occupied', partRented: true, landlordName: 'Ama Boateng' });
+    const w = buildFormAValues(doc);
+    expect(w['premises.ownerOccupied']).toBe(true);
+    expect(w['premises.partRented.yes']).toBe(true);
+    expect(w['landlord.name']).toBe('AMA BOATENG');
+  });
+
+  it('copes with a blank draft', () => {
+    const empty: ClientDoc = { id: 'e', label: 'e', kind: 'sole', status: 'draft', people: [], registration: { kind: 'sole' }, createdAt: 1, updatedAt: 1 };
+    const w = buildFormAValues(empty);
+    expect(w['business.name']).toBe('');
+    expect(w['proprietor.firstName']).toBe('');
+  });
+
+  it('only produces keys that exist in the key list', () => {
+    const known = new Set(FORM_A_KEYS.map((k) => k.key));
+    const unknown = Object.keys(v).filter((k) => !known.has(k));
+    expect(unknown).toEqual([]);
+  });
+
+  it('every non-empty value type matches the key type (text for boxes, boolean for ticks)', () => {
+    for (const def of FORM_A_KEYS) {
+      const val = v[def.key];
+      if (val === undefined) continue;
+      if (def.type === 'check') expect(typeof val, def.key).toBe('boolean');
+      else expect(typeof val, def.key).toBe('string');
+    }
+  });
+});
+
+=== FILE: src/forms/formA/mappingFile.test.ts ===
+import { describe, it, expect } from 'vitest';
+import raw from '../../../public/forms/form-a.mapping.json?raw';
+import { validateMapping } from '../../engine/mapping';
+import { FORM_A_KEYS } from './keys';
+
+describe('shipped Form A mapping', () => {
+  const m = (() => { const r = validateMapping(JSON.parse(raw)); if (!r.mapping) throw new Error(r.issues.join('; ')); return r.mapping; })();
+  it('maps every catalogue key exactly once', () => {
+    const keys = m.fields.map((f) => f.key);
+    const dupes = keys.filter((k, i) => keys.indexOf(k) !== i);
+    expect(dupes).toEqual(['sector.Estate/Housing']); // printed twice on the form; both boxes tick together
+    const known = FORM_A_KEYS.map((k) => k.key);
+    expect(keys.filter((k) => !known.includes(k))).toEqual([]);
+    expect(known.filter((k) => !keys.includes(k))).toEqual([]);
+  });
+});
+

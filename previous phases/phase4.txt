@@ -1,0 +1,871 @@
+=== FILE: package.json ===
+{
+  "name": "bizreg-filler",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^4.4.0",
+    "exceljs": "^4.4.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "fake-indexeddb": "^6.2.8",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.1"
+  }
+}
+
+=== FILE: src/App.tsx ===
+import { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from './db/db';
+import { createClient, deleteClient } from './db/clients';
+import { exportBackup, importBackup } from './db/backup';
+import { checkReadiness } from './domain/readiness';
+import type { RegistrationKind } from './schema/registration';
+import { CalibratePage } from './features/calibrate/CalibratePage';
+import { ImportPage } from './features/import/ImportPage';
+import { ClientPage } from './features/client/ClientPage';
+
+/**
+ * Phase 1 shell: proves the schema, database, readiness check and backup work end to end.
+ * The real intake and form screens arrive in Phases 3 to 5.
+ */
+export function App() {
+  const [view, setView] = useState<'clients' | 'import' | 'calibrate'>('clients');
+  const [openId, setOpenId] = useState<string | null>(null);
+  return (
+    <div className={`wrap ${view === 'calibrate' ? 'wide' : ''}`}>
+      <nav className="nav">
+        <button className={view === 'clients' ? 'on' : ''} onClick={() => setView('clients')}>Clients</button>
+        <button className={view === 'import' ? 'on' : ''} onClick={() => setView('import')}>Import</button>
+        <button className={view === 'calibrate' ? 'on' : ''} onClick={() => setView('calibrate')}>Calibrate forms</button>
+      </nav>
+      {view === 'calibrate' ? <CalibratePage /> : view === 'import' ? <ImportPage onDone={() => { setOpenId(null); setView('clients'); }} /> : openId ? <ClientPage id={openId} onBack={() => setOpenId(null)} /> : <ClientsPage onOpen={setOpenId} />}
+    </div>
+  );
+}
+
+function ClientsPage({ onOpen }: { onOpen: (id: string) => void }) {
+  const clients = useLiveQuery(() => db.clients.orderBy('updatedAt').reverse().toArray(), []);
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState<RegistrationKind>('sole');
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function onCreate() {
+    const c = await createClient(kind, label);
+    setLabel('');
+    onOpen(c.id);
+  }
+
+  async function onExport() {
+    const json = await exportBackup();
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bizreg-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMessage({ text: 'Backup downloaded. It contains personal data: keep it somewhere safe.' });
+  }
+
+  async function onImport(file: File) {
+    try {
+      const r = await importBackup(await file.text(), 'merge');
+      setMessage({ text: `Imported: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged.` });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Import failed', bad: true });
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  return (
+    <>
+      <header>
+        <h1>BizReg Filler</h1>
+        <p>Data stays on this device.</p>
+      </header>
+
+      <section className="card">
+        <div className="row">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Client / business name"
+            onKeyDown={(e) => e.key === 'Enter' && onCreate()}
+          />
+          <select value={kind} onChange={(e) => setKind(e.target.value as RegistrationKind)}>
+            <option value="sole">Sole proprietorship (Form A)</option>
+            <option value="company">Company with shares (Form 3)</option>
+          </select>
+          <button onClick={onCreate}>Add client</button>
+        </div>
+      </section>
+
+      {clients?.length === 0 && <p className="meta">No clients yet.</p>}
+      {clients?.map((c) => {
+        const r = checkReadiness(c);
+        return (
+          <article className="card client" key={c.id}>
+            <div>
+              <h3>{c.label}</h3>
+              <div className="meta">
+                {c.kind === 'sole' ? 'Form A' : 'Form 3'} · {c.people.length} people ·{' '}
+                <span className="pill">{c.status}</span>
+              </div>
+              <div className="meta">
+                {r.ready ? (
+                  <span className="ok">Ready to print</span>
+                ) : (
+                  <span className="bad">{r.errors.length} missing/invalid</span>
+                )}
+                {r.warnings.length > 0 && <span className="warn"> · {r.warnings.length} to check</span>}
+              </div>
+            </div>
+            <div className="row">
+              <button onClick={() => onOpen(c.id)}>Open</button>
+              <button className="danger" onClick={() => confirm(`Delete "${c.label}"?`) && deleteClient(c.id)}>
+                Delete
+              </button>
+            </div>
+          </article>
+        );
+      })}
+
+      <section className="card">
+        <div className="row">
+          <button className="ghost" onClick={onExport}>Export backup</button>
+          <button className="ghost" onClick={() => fileRef.current?.click()}>Import backup</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={(e) => e.target.files?.[0] && onImport(e.target.files[0])}
+          />
+        </div>
+        {message && <p className={`msg ${message.bad ? 'bad' : ''}`}>{message.text}</p>}
+      </section>
+    </>
+  );
+}
+
+=== FILE: src/features/import/ImportPage.tsx ===
+import { useRef, useState } from 'react';
+import { db } from '../../db/db';
+import { commitRows } from '../../import/commit';
+import { markDuplicates, parseTable, withName, type ImportRow } from '../../import/parse';
+import { buildTemplate, readTable } from '../../import/xlsx';
+
+async function existingCards(): Promise<string[]> {
+  const all = await db.clients.toArray();
+  return all.flatMap((c) => c.people.map((p) => p.ghanaCard).filter((x): x is string => !!x));
+}
+
+export function ImportPage({ onDone }: { onDone: () => void }) {
+  const [rows, setRows] = useState<ImportRow[]>([]);
+  const [info, setInfo] = useState<{ text: string; bad?: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function downloadTemplate() {
+    const bytes = await buildTemplate();
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'client-template.xlsx';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function onFile(file: File) {
+    setBusy(true);
+    try {
+      const parsed = parseTable(await readTable(await file.arrayBuffer()));
+      setRows(markDuplicates(parsed.rows, await existingCards()));
+      const bits = [`${parsed.rows.length} row(s) read.`];
+      if (parsed.missingRequired.length) bits.push(`Missing columns: ${parsed.missingRequired.join(', ')}.`);
+      if (parsed.ignoredHeaders.length) bits.push(`Ignored columns: ${parsed.ignoredHeaders.join(', ')}.`);
+      setInfo({ text: bits.join(' '), bad: parsed.missingRequired.length > 0 });
+    } catch (e) {
+      setRows([]);
+      setInfo({ text: `Could not read that file: ${e instanceof Error ? e.message : String(e)}`, bad: true });
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  }
+
+  const update = (i: number, fn: (r: ImportRow) => ImportRow) => setRows((rs) => rs.map((r, n) => (n === i ? fn(r) : r)));
+  const chosen = rows.filter((r) => r.include).length;
+
+  async function doImport() {
+    setBusy(true);
+    const n = await commitRows(rows);
+    setBusy(false);
+    setRows([]);
+    setInfo({ text: `${n} client(s) imported as drafts.` });
+    onDone();
+  }
+
+  const nameInput = (i: number, k: 'firstName' | 'middleName' | 'lastName', r: ImportRow) => (
+    <input
+      key={`${k}-${r.person[k] ?? ''}`}
+      defaultValue={r.person[k] ?? ''}
+      placeholder={k === 'middleName' ? 'Middle' : k === 'firstName' ? 'First' : 'Last'}
+      onBlur={(e) => e.target.value !== (r.person[k] ?? '') && update(i, (x) => withName(x, { [k]: e.target.value.trim() }))}
+    />
+  );
+
+  return (
+    <>
+      <header>
+        <h1>Import clients</h1>
+        <p>Send clients the template, then import the filled file here. Rows import as drafts; gaps can be fixed in each client.</p>
+      </header>
+      <section className="card">
+        <div className="row">
+          <button className="ghost" onClick={downloadTemplate}>Download template (.xlsx)</button>
+          <button disabled={busy} onClick={() => fileRef.current?.click()}>Choose filled file…</button>
+          <input ref={fileRef} type="file" hidden accept=".xlsx" onChange={(e) => e.target.files?.[0] && void onFile(e.target.files[0])} />
+        </div>
+        {info && <p className={`msg ${info.bad ? 'bad' : ''}`}>{info.text}</p>}
+      </section>
+
+      {rows.map((r, i) => (
+        <article className="card" key={r.row}>
+          <label className="chk">
+            <input type="checkbox" checked={r.include} onChange={(e) => update(i, (x) => ({ ...x, include: e.target.checked }))} />
+            <strong>Row {r.row}</strong>
+            {r.businessName && <span className="meta"> · {r.businessName}</span>}
+          </label>
+          <div className="row names">
+            {nameInput(i, 'firstName', r)}
+            {nameInput(i, 'middleName', r)}
+            {nameInput(i, 'lastName', r)}
+          </div>
+          <div className="meta">
+            {[r.person.ghanaCard, r.person.mobile1, r.person.email].filter(Boolean).join(' · ')}
+          </div>
+          {r.notes.map((n) => (<div className="meta warn" key={n}>{n}</div>))}
+          {r.issues.length > 0 && (
+            <ul className="issues bad">{r.issues.map((m) => (<li key={m}>{m}</li>))}</ul>
+          )}
+        </article>
+      ))}
+
+      {rows.length > 0 && (
+        <div className="row">
+          <button disabled={busy || chosen === 0} onClick={doImport}>Import {chosen} client(s)</button>
+          <span className="meta">Rows with problems still import; fix them inside the client.</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+=== FILE: src/import/columns.ts ===
+import { GENDERS, GHANA_REGIONS, TITLES } from '../schema/common';
+
+export type ColumnKey =
+  | 'fullName' | 'title' | 'gender' | 'dob' | 'placeOfBirth' | 'nationality' | 'occupation'
+  | 'ghanaCard' | 'tin' | 'mobile1' | 'mobile2' | 'email' | 'mothersFullName'
+  | 'houseNo' | 'landmark' | 'streetName' | 'city' | 'district' | 'region' | 'digitalAddress'
+  | 'boxNumber' | 'businessName' | 'businessDigitalAddress';
+
+export interface Column {
+  key: ColumnKey;
+  header: string;
+  required: boolean;
+  width: number;
+  hint: string;
+  example: string;
+  /** Dropdown values in the template. */
+  options?: readonly string[];
+  /** Other header spellings clients may use (matched ignoring case, spaces and punctuation). */
+  aliases?: string[];
+}
+
+/** One row per client (one person, one sole proprietorship). Business details beyond these are entered in the app. */
+export const COLUMNS: Column[] = [
+  { key: 'businessName', header: 'Business Name', required: false, width: 30, hint: 'Intended business name, if known', example: 'Kofi Fresh Foods', aliases: ['proposedbusinessname', 'nameofbusiness'] },
+  { key: 'fullName', header: 'Full Name', required: true, width: 28, hint: 'First, middle and last name as on the Ghana Card', example: 'Kofi Asante Mensah', aliases: ['name', 'fullnames', 'nameofapplicant', 'proprietorname'] },
+  { key: 'title', header: 'Title', required: false, width: 8, hint: 'Mr, Mrs, Miss, Ms or Dr (guessed from the name or gender if blank)', example: 'Mr', options: TITLES },
+  { key: 'gender', header: 'Gender', required: true, width: 10, hint: 'Male or Female', example: 'Male', options: GENDERS, aliases: ['sex'] },
+  { key: 'dob', header: 'Date of Birth', required: true, width: 14, hint: 'DD/MM/YYYY', example: '14/05/1990', aliases: ['dateofbirth', 'birthdate', 'dob'] },
+  { key: 'placeOfBirth', header: 'Place of Birth', required: true, width: 18, hint: 'Town or city', example: 'Takoradi', aliases: ['birthplace'] },
+  { key: 'nationality', header: 'Nationality', required: false, width: 14, hint: 'Defaults to Ghanaian', example: 'Ghanaian' },
+  { key: 'occupation', header: 'Occupation', required: true, width: 18, hint: '', example: 'Trader', aliases: ['profession'] },
+  { key: 'ghanaCard', header: 'Ghana Card Number', required: true, width: 20, hint: 'GHA-123456789-0', example: 'GHA-123456789-0', aliases: ['ghanacard', 'ghanacardno', 'nationalidnumber', 'idnumber', 'nationalidentitycard'] },
+  { key: 'tin', header: 'TIN', required: false, width: 18, hint: 'Leave blank if the client has none', example: 'GHA-123456789-0', aliases: ['tinnumber', 'taxidentificationnumber'] },
+  { key: 'mobile1', header: 'Phone Number', required: true, width: 15, hint: '10 digits, e.g. 0244123456', example: '0244123456', aliases: ['mobile', 'mobile1', 'phone', 'phoneno', 'phonenumber1', 'contactnumber', 'telephone'] },
+  { key: 'mobile2', header: 'Phone Number 2', required: false, width: 15, hint: '', example: '', aliases: ['mobile2', 'phone2', 'alternatephone'] },
+  { key: 'email', header: 'Email', required: true, width: 28, hint: '', example: 'kofi.mensah@example.com', aliases: ['emailaddress'] },
+  { key: 'mothersFullName', header: "Mother's Full Name", required: false, width: 24, hint: 'Needed only for the GRA TIN form', example: 'Abena Serwaa Mensah', aliases: ['mothersname', 'nameofmother'] },
+  { key: 'houseNo', header: 'House No / Building', required: true, width: 22, hint: 'House number, building or flat name', example: 'H/NO 7 PALM AVENUE', aliases: ['houseno', 'housenumber', 'residentialaddress', 'houseaddress'] },
+  { key: 'landmark', header: 'Landmark', required: false, width: 18, hint: '', example: '' },
+  { key: 'streetName', header: 'Street Name', required: true, width: 20, hint: '', example: 'Liberation Road', aliases: ['street'] },
+  { key: 'city', header: 'City / Town', required: true, width: 16, hint: '', example: 'Takoradi', aliases: ['city', 'town'] },
+  { key: 'district', header: 'District', required: true, width: 18, hint: '', example: 'Sekondi-Takoradi' },
+  { key: 'region', header: 'Region', required: true, width: 16, hint: 'Pick from the list', example: 'Western', options: GHANA_REGIONS },
+  { key: 'digitalAddress', header: 'Digital Address (Residence)', required: true, width: 20, hint: 'GhanaPost GPS, e.g. WS-021-3345', example: 'WS-021-3345', aliases: ['digitaladdress', 'ghanapostgps', 'gpsaddress', 'residentialdigitaladdress'] },
+  { key: 'boxNumber', header: 'Box Number', required: false, width: 14, hint: 'Postal box number', example: '123', aliases: ['pobox', 'postaladdress'] },
+  { key: 'businessDigitalAddress', header: 'Digital Address (Business)', required: false, width: 20, hint: 'Becomes the registered office digital address', example: 'WS-143-6447', aliases: ['businessdigitaladdress', 'officedigitaladdress'] },
+];
+
+export const normHeader = (h: string): string => h.toLowerCase().replace(/\*/g, '').replace(/[^a-z0-9]/g, '');
+
+const lookup = new Map<string, ColumnKey>();
+for (const c of COLUMNS) {
+  lookup.set(normHeader(c.header), c.key);
+  for (const a of c.aliases ?? []) lookup.set(normHeader(a), c.key);
+}
+
+export function columnForHeader(header: string): ColumnKey | undefined {
+  return lookup.get(normHeader(header));
+}
+
+=== FILE: src/import/commit.ts ===
+import { addPerson, createClient, updateRegistration } from '../db/clients';
+import { personLabel } from '../schema/person';
+import type { ImportRow } from './parse';
+
+/** Create one draft sole-proprietorship client per included row. Incomplete rows import as drafts too. */
+export async function commitRows(rows: ImportRow[]): Promise<number> {
+  let n = 0;
+  for (const r of rows.filter((x) => x.include)) {
+    const label = r.businessName ?? (personLabel(r.person) || 'Imported client');
+    const client = await createClient('sole', label);
+    const person = await addPerson(client.id, r.person as never);
+    await updateRegistration(client.id, {
+      proprietorId: person.id,
+      ...(r.businessName ? { businessName: r.businessName } : {}),
+      ...(r.businessDigitalAddress ? { registeredOffice: { digitalAddress: r.businessDigitalAddress } } : {}),
+      ...(r.boxNumber ? { postal: { number: r.boxNumber } } : {}),
+    } as never);
+    n++;
+  }
+  return n;
+}
+
+=== FILE: src/import/parse.ts ===
+import type { PersonDraft } from '../domain/client';
+import { clean } from '../lib/format';
+import { splitFullName, type Title } from '../lib/names';
+import { GENDERS, GHANA_REGIONS, normalizeDigitalAddress, normalizeGhanaCard, normalizePhone, normalizeTin } from '../schema/common';
+import { personSchema } from '../schema/person';
+import { COLUMNS, columnForHeader, type ColumnKey } from './columns';
+
+export type RawRow = Partial<Record<ColumnKey, string>>;
+
+/** One spreadsheet row turned into a draft client, ready to review. */
+export interface ImportRow {
+  /** Spreadsheet row number, for messages. */
+  row: number;
+  include: boolean;
+  businessName?: string;
+  businessDigitalAddress?: string;
+  boxNumber?: string;
+  person: Omit<PersonDraft, 'id'>;
+  /** The split of "Full Name" is a guess worth checking (3+ parts). */
+  needsReview: boolean;
+  issues: string[];
+  /** Extra notes that do not block import (guessed title, duplicates...). */
+  notes: string[];
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Accepts DD/MM/YYYY (also - and .), YYYY-MM-DD, "14 May 1990" and Excel serial numbers. Returns ISO or undefined. */
+export function parseDate(raw: string): string | undefined {
+  const s = clean(raw);
+  if (!s) return undefined;
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s);
+  if (m) return `${m[1]}-${pad(+m[2]!)}-${pad(+m[3]!)}`;
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
+  if (m) return `${m[3]}-${pad(+m[2]!)}-${pad(+m[1]!)}`;
+  m = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]{3,})[a-z]*\.?,?[\s-]+(\d{4})$/i.exec(s);
+  if (m) {
+    const mi = MONTHS.indexOf(m[2]!.slice(0, 3).toLowerCase());
+    if (mi >= 0) return `${m[3]}-${pad(mi + 1)}-${pad(+m[1]!)}`;
+  }
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000);
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  }
+  return undefined;
+}
+
+export function parseRegion(raw: string): string | undefined {
+  const s = clean(raw).toLowerCase().replace(/\s*region$/, '');
+  return GHANA_REGIONS.find((r) => r.toLowerCase() === s);
+}
+
+function parseGender(raw: string): string | undefined {
+  const s = clean(raw).toLowerCase();
+  if (s === 'm' || s === 'male') return GENDERS[0];
+  if (s === 'f' || s === 'female') return GENDERS[1];
+  return undefined;
+}
+
+function parseTitle(raw: string): Title | undefined {
+  const t = clean(raw).toLowerCase().replace(/\.$/, '');
+  return ({ mr: 'Mr', mrs: 'Mrs', miss: 'Miss', ms: 'Ms', dr: 'Dr' } as Record<string, Title>)[t];
+}
+
+/** Friendly issues for a person: what is missing or wrong, from the same schema the forms rely on. */
+export function validatePerson(person: Omit<PersonDraft, 'id'>): string[] {
+  const r = personSchema.safeParse({ id: 'x', ...person });
+  if (r.success) return [];
+  const LABEL: Record<string, string> = {
+    firstName: 'First name', lastName: 'Last name', title: 'Title', gender: 'Gender', dob: 'Date of birth',
+    placeOfBirth: 'Place of birth', nationality: 'Nationality', occupation: 'Occupation', ghanaCard: 'Ghana Card',
+    tin: 'TIN', mobile1: 'Phone', mobile2: 'Phone 2', email: 'Email', 'residential.houseNo': 'House no',
+    'residential.streetName': 'Street', 'residential.city': 'City', 'residential.district': 'District',
+    'residential.region': 'Region', 'residential.digitalAddress': 'Digital address', businessDigitalAddress: 'Business digital address',
+  };
+  return r.error.issues.map((i) => {
+    const p = i.path.join('.');
+    const msg = i.message.startsWith('Invalid input') ? 'Required' : i.message;
+    return `${LABEL[p] ?? p}: ${msg}`;
+  });
+}
+
+const defined = <T extends object>(o: T): T =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')) as T;
+
+/** Turn one raw spreadsheet row into a reviewable draft. Never throws: problems become issues. */
+export function buildImportRow(raw: RawRow, row: number): ImportRow {
+  const get = (k: ColumnKey) => clean(raw[k] ?? '');
+  const notes: string[] = [];
+  const issues: string[] = [];
+
+  const split = splitFullName(get('fullName'));
+  const gender = parseGender(get('gender'));
+  if (get('gender') && !gender) issues.push(`Gender "${get('gender')}" is not Male or Female`);
+
+  let title = parseTitle(get('title')) ?? split.title;
+  if (!title && gender) {
+    title = gender === 'Male' ? 'Mr' : undefined;
+    if (!title) notes.push('Title left blank: choose Mrs, Miss or Ms for this client');
+    else notes.push('Title guessed as Mr from gender');
+  }
+
+  const dobRaw = get('dob');
+  const dob = parseDate(dobRaw);
+  if (dobRaw && !dob) issues.push(`Date of birth "${dobRaw}" not understood: use DD/MM/YYYY`);
+
+  const regionRaw = get('region');
+  const region = parseRegion(regionRaw);
+  if (regionRaw && !region) issues.push(`Region "${regionRaw}" is not one of the 16 regions`);
+
+  const phone = (k: ColumnKey) => (get(k) ? normalizePhone(get(k)) : undefined);
+  const card = get('ghanaCard') ? normalizeGhanaCard(get('ghanaCard')) : undefined;
+
+  const person = defined({
+    title,
+    firstName: split.firstName,
+    middleName: split.middleName,
+    lastName: split.lastName,
+    gender,
+    dob,
+    placeOfBirth: get('placeOfBirth'),
+    nationality: get('nationality') || 'Ghanaian',
+    occupation: get('occupation'),
+    ghanaCard: card,
+    tin: get('tin') ? normalizeTin(get('tin')) : undefined,
+    mobile1: phone('mobile1'),
+    mobile2: phone('mobile2'),
+    email: get('email').toLowerCase(),
+    mothersFullName: get('mothersFullName'),
+    boxNumber: get('boxNumber'),
+    residential: defined({
+      houseNo: get('houseNo'),
+      landmark: get('landmark'),
+      streetName: get('streetName'),
+      city: get('city'),
+      district: get('district'),
+      region,
+      digitalAddress: get('digitalAddress') ? normalizeDigitalAddress(get('digitalAddress')) : undefined,
+    }),
+  }) as Omit<PersonDraft, 'id'>;
+
+  if (split.needsReview) notes.push('Name split into first/middle/last by position: check it');
+  if (!split.lastName) issues.push('Full name needs at least a first and last name');
+
+  const biz = get('businessDigitalAddress');
+  return {
+    row,
+    include: true,
+    ...(get('businessName') ? { businessName: get('businessName') } : {}),
+    ...(biz ? { businessDigitalAddress: normalizeDigitalAddress(biz) } : {}),
+    ...(get('boxNumber') ? { boxNumber: get('boxNumber') } : {}),
+    person,
+    needsReview: split.needsReview,
+    issues: [...issues, ...validatePerson(person)].filter((m, i, a) => a.indexOf(m) === i),
+    notes,
+  };
+}
+
+/** Rows of cells (first row = headers) -> import rows. Unknown columns are ignored; blank rows skipped. */
+export function parseTable(table: string[][]): { rows: ImportRow[]; ignoredHeaders: string[]; missingRequired: string[] } {
+  const [head = [], ...body] = table;
+  const keys = head.map((h) => columnForHeader(h));
+  const ignoredHeaders = head.filter((h, i) => h.trim() && !keys[i]);
+  const present = new Set(keys.filter(Boolean));
+  const missingRequired = COLUMNS.filter((c) => c.required && !present.has(c.key)).map((c) => c.header);
+  const rows: ImportRow[] = [];
+  body.forEach((cells, i) => {
+    const raw: RawRow = {};
+    cells.forEach((v, c) => {
+      const k = keys[c];
+      if (k && v && String(v).trim()) raw[k] = String(v);
+    });
+    if (Object.keys(raw).length === 0) return;
+    rows.push(buildImportRow(raw, i + 2));
+  });
+  return { rows, ignoredHeaders, missingRequired };
+}
+
+/** Re-split an edited first/middle/last and revalidate. */
+export function withName(r: ImportRow, name: { firstName?: string; middleName?: string; lastName?: string }): ImportRow {
+  const person = { ...r.person, ...name } as ImportRow['person'];
+  for (const k of ['firstName', 'middleName', 'lastName'] as const) if (!person[k]) delete person[k];
+  return { ...r, person, needsReview: false, notes: r.notes.filter((n) => !n.startsWith('Name split')), issues: validatePerson(person) };
+}
+
+/** Flag rows whose Ghana Card repeats within the file or already exists in the app. */
+export function markDuplicates(rows: ImportRow[], existingCards: Iterable<string>): ImportRow[] {
+  const seen = new Set<string>(existingCards);
+  return rows.map((r) => {
+    const c = r.person.ghanaCard;
+    const notes = r.notes.filter((n) => !n.startsWith('Duplicate'));
+    if (!c) return { ...r, notes };
+    const dup = seen.has(c);
+    seen.add(c);
+    return dup ? { ...r, notes: [...notes, 'Duplicate: this Ghana Card is already in the app or earlier in the file'], include: false } : { ...r, notes };
+  });
+}
+
+=== FILE: src/import/xlsx.ts ===
+import { COLUMNS } from './columns';
+import { GHANA_REGIONS } from '../schema/common';
+
+// exceljs is large, so it is loaded only when a template is made or read.
+const load = async () => (await import('exceljs')).default;
+
+const colLetter = (i: number) => String.fromCharCode(65 + i); // up to 26 columns
+
+/** The client template: instructions, a Clients sheet with dropdowns, and an example row. */
+export async function buildTemplate(): Promise<Uint8Array> {
+  const ExcelJS = await load();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'BizReg Filler';
+
+  const info = wb.addWorksheet('Read me');
+  info.columns = [{ width: 110 }];
+  [
+    'CLIENT DETAILS TEMPLATE',
+    '',
+    '1. Fill one row per client on the "Clients" sheet. Headings marked * are needed for the forms.',
+    '2. Do not rename, move or delete the headings. Extra columns are ignored.',
+    '3. Dates: DD/MM/YYYY. Phone numbers: 10 digits. Ghana Card: GHA-123456789-0.',
+    '4. Full Name: first, middle and last name in that order, as on the Ghana Card.',
+    '5. Leave TIN blank if the client has none (a GRA TIN form is then needed).',
+    '6. The grey example row on the second line can be overwritten or deleted.',
+    '',
+    'REQUIRED ATTACHMENTS (per individual): clear copy of Ghana Card (both sides), passport picture, signature.',
+    'Details apply to every individual named on the registration.',
+  ].forEach((t, i) => {
+    const c = info.getCell(i + 1, 1);
+    c.value = t;
+    if (i === 0) c.font = { bold: true, size: 14 };
+    c.alignment = { wrapText: true };
+  });
+
+  const lists = wb.addWorksheet('Lists', { state: 'hidden' });
+  GHANA_REGIONS.forEach((r, i) => (lists.getCell(i + 1, 1).value = r));
+
+  const ws = wb.addWorksheet('Clients', { views: [{ state: 'frozen', ySplit: 1 }] });
+  ws.columns = COLUMNS.map((c) => ({ width: c.width }));
+  const head = ws.getRow(1);
+  COLUMNS.forEach((c, i) => {
+    const cell = head.getCell(i + 1);
+    cell.value = c.required ? `${c.header}*` : c.header;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: c.required ? 'FF14532D' : 'FF5D675F' } };
+    cell.alignment = { vertical: 'middle', wrapText: true };
+    if (c.hint) cell.note = c.hint;
+  });
+  head.height = 32;
+
+  const example = ws.getRow(2);
+  COLUMNS.forEach((c, i) => {
+    const cell = example.getCell(i + 1);
+    cell.value = c.example;
+    cell.font = { color: { argb: 'FF7A7A7A' }, italic: true };
+  });
+
+  COLUMNS.forEach((c, i) => {
+    const L = colLetter(i);
+    for (let r = 2; r <= 300; r++) {
+      const cell = ws.getCell(`${L}${r}`);
+      cell.numFmt = '@'; // text: keeps leading zeros in phone numbers
+      if (c.options) {
+        cell.dataValidation = {
+          type: 'list',
+          allowBlank: true,
+          formulae: c.key === 'region' ? [`Lists!$A$1:$A$${GHANA_REGIONS.length}`] : [`"${c.options.join(',')}"`],
+          showErrorMessage: true,
+          errorTitle: c.header,
+          error: `Pick a value from the list`,
+        };
+      }
+    }
+  });
+
+  return new Uint8Array(await wb.xlsx.writeBuffer());
+}
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (v instanceof Date) return `${v.getUTCFullYear()}-${String(v.getUTCMonth() + 1).padStart(2, '0')}-${String(v.getUTCDate()).padStart(2, '0')}`;
+  if (typeof v === 'object') {
+    const o = v as { richText?: { text: string }[]; text?: unknown; result?: unknown; hyperlink?: string };
+    if (o.richText) return o.richText.map((t) => t.text).join('');
+    if (o.result !== undefined) return cellText(o.result);
+    if (o.text !== undefined) return cellText(o.text);
+    return '';
+  }
+  return String(v);
+}
+
+/** First "Clients" sheet (or first sheet) as a grid of strings, headings first. */
+export async function readTable(bytes: ArrayBuffer | Uint8Array): Promise<string[][]> {
+  const ExcelJS = await load();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(bytes as ArrayBuffer);
+  const ws = wb.getWorksheet('Clients') ?? wb.worksheets.find((s) => s.state !== 'hidden') ?? wb.worksheets[0];
+  if (!ws) return [];
+  const table: string[][] = [];
+  ws.eachRow({ includeEmpty: false }, (row) => {
+    const cells: string[] = [];
+    row.eachCell({ includeEmpty: true }, (cell, n) => (cells[n - 1] = cellText(cell.value)));
+    table.push(Array.from(cells, (c) => c ?? ''));
+  });
+  return table;
+}
+
+=== FILE: src/index.css ===
+:root {
+  --green: #14532d;
+  --bg: #f6f7f5;
+  --card: #ffffff;
+  --line: #d9ded8;
+  --text: #1c211d;
+  --muted: #5d675f;
+  --bad: #b42318;
+  --warn: #946200;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+header h1 { margin: 0; font-size: 1.4rem; color: var(--green); }
+header p { margin: 4px 0 16px; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+input { flex: 1; min-width: 160px; }
+button { cursor: pointer; background: var(--green); color: #fff; border-color: var(--green); }
+button.ghost { background: #fff; color: var(--green); }
+button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
+.client { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.client h3 { margin: 0 0 2px; font-size: 1rem; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.pill { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--green); }
+.msg { margin: 8px 0 0; font-size: 0.9rem; }
+
+/* ---- navigation ---- */
+.nav { display: flex; gap: 6px; margin-bottom: 12px; }
+.nav button { background: #fff; color: var(--green); }
+.nav button.on { background: var(--green); color: #fff; }
+.wrap.wide { max-width: none; padding: 8px 12px; }
+.ghost-btn { cursor: pointer; padding: 8px 10px; border: 1px solid var(--green); color: var(--green); border-radius: 8px; background: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- calibration tool ---- */
+.cal { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start; }
+.cal-stage { min-width: 0; overflow: auto; max-height: calc(100vh - 90px); }
+.cal-bar { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0; }
+.cal-bar select { max-width: 280px; }
+.cal-page { position: relative; margin-top: 8px; box-shadow: 0 0 0 1px var(--line); }
+.cal-page canvas, .cal-page svg { position: absolute; left: 0; top: 0; }
+.cal-page svg.armed { cursor: crosshair; }
+.cal-side { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 90px); }
+.cal-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; min-height: 120px; flex: 1; }
+.cal-section { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 6px 8px 2px; background: #f0f3ef; position: sticky; top: 0; }
+.cal-key { display: block; width: 100%; text-align: left; background: #fff; color: var(--text); border: 0; border-bottom: 1px solid #eef1ed; border-radius: 0; padding: 5px 8px; font-size: 0.85rem; }
+.cal-key.on { background: #e7f3ea; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.num { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--muted); }
+.num input { min-width: 0; width: 100%; padding: 4px 6px; }
+.nudge { align-items: center; }
+.cal-preview { position: fixed; inset: 3vh 3vw; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cal-preview iframe { flex: 1; border: 0; }
+input[type='checkbox'], input[type='range'], input[type='file'] { flex: none; min-width: 0; padding: 0; }
+.cal-bar label, .cal .row label { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Client detail */
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 8px 0; }
+@media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+.fld { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
+.fld.wide { grid-column: 1 / -1; }
+.fld input, .fld select, .fld textarea { font: inherit; color: var(--text); width: 100%; flex: none; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.err { color: var(--bad); font-style: normal; font-size: 0.75rem; }
+.chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 10px; }
+.chk { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
+.chk input { flex: none; width: auto; min-width: 0; }
+.person summary { cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+h4 { margin: 14px 0 4px; color: var(--green); font-size: 0.9rem; }
+.issues { margin: 6px 0; padding-left: 18px; font-size: 0.82rem; }
+.issues.warn { color: var(--warn); }
+iframe.preview { width: 100%; height: 80vh; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+.names input { flex: 1; min-width: 110px; }
+
+=== FILE: src/import/import.test.ts ===
+import { describe, it, expect } from 'vitest';
+import { db } from '../db/db';
+import { COLUMNS, columnForHeader } from './columns';
+import { commitRows } from './commit';
+import { buildImportRow, markDuplicates, parseDate, parseTable, withName } from './parse';
+import { buildTemplate, readTable } from './xlsx';
+
+const good = {
+  fullName: 'Kofi Asante Mensah', gender: 'Male', dob: '14/05/1990', placeOfBirth: 'Takoradi', occupation: 'Trader',
+  ghanaCard: 'gha1234567890', mobile1: '+233 24 412 3456', email: 'Kofi@Example.com', houseNo: 'H/NO 7',
+  streetName: 'Liberation Rd', city: 'Takoradi', district: 'Sekondi-Takoradi', region: 'western region', digitalAddress: 'ws0213345',
+};
+
+describe('parseDate', () => {
+  it('handles the common formats', () => {
+    expect(parseDate('14/05/1990')).toBe('1990-05-14');
+    expect(parseDate('1-2-1990')).toBe('1990-02-01');
+    expect(parseDate('1990-05-14')).toBe('1990-05-14');
+    expect(parseDate('14 May 1990')).toBe('1990-05-14');
+    expect(parseDate('32874')).toBe('1990-01-01');
+    expect(parseDate('14/05/90')).toBeUndefined();
+  });
+});
+
+describe('buildImportRow', () => {
+  it('normalises a clean row with no issues', () => {
+    const r = buildImportRow(good, 2);
+    expect(r.issues).toEqual([]);
+    expect(r.person).toMatchObject({
+      firstName: 'Kofi', middleName: 'Asante', lastName: 'Mensah', title: 'Mr', gender: 'Male', dob: '1990-05-14',
+      ghanaCard: 'GHA-123456789-0', mobile1: '0244123456', email: 'kofi@example.com', nationality: 'Ghanaian',
+    });
+    expect(r.person.residential).toMatchObject({ region: 'Western', digitalAddress: 'WS-021-3345' });
+    expect(r.needsReview).toBe(true);
+  });
+  it('reports problems instead of throwing', () => {
+    const r = buildImportRow({ fullName: 'Madonna', gender: 'x', dob: 'soon', region: 'Mars' }, 5);
+    expect(r.issues.join('|')).toMatch(/Gender "x"/);
+    expect(r.issues.join('|')).toMatch(/Date of birth "soon"/);
+    expect(r.issues.join('|')).toMatch(/Region "Mars"/);
+    expect(r.issues.join('|')).toMatch(/at least a first and last name/);
+  });
+  it('asks for a title for women rather than guessing', () => {
+    const r = buildImportRow({ ...good, fullName: 'Ama Serwaa', gender: 'F' }, 2);
+    expect(r.person.title).toBeUndefined();
+    expect(r.issues.join('|')).toMatch(/Title/);
+    expect(r.notes.join('|')).toMatch(/Mrs, Miss or Ms/);
+  });
+  it('re-splitting a name clears the review flag', () => {
+    const r = withName(buildImportRow(good, 2), { firstName: 'Kofi Asante', middleName: '' });
+    expect(r.person.firstName).toBe('Kofi Asante');
+    expect(r.person.middleName).toBeUndefined();
+    expect(r.needsReview).toBe(false);
+  });
+});
+
+describe('parseTable / headers', () => {
+  it('matches template headings and common alternatives', () => {
+    expect(columnForHeader('Full Name*')).toBe('fullName');
+    expect(columnForHeader('Ghana Card No.')).toBe('ghanaCard');
+    expect(columnForHeader("Mother's Full Name")).toBe('mothersFullName');
+    expect(columnForHeader('Digital Address (Business)')).toBe('businessDigitalAddress');
+    expect(columnForHeader('Whatever')).toBeUndefined();
+  });
+  it('skips blank rows and reports missing columns', () => {
+    const t = parseTable([['Full Name', 'Gender', 'Colour'], ['Ama Boateng', 'F', 'red'], ['', '', '']]);
+    expect(t.rows).toHaveLength(1);
+    expect(t.ignoredHeaders).toEqual(['Colour']);
+    expect(t.missingRequired).toContain('Email');
+  });
+  it('flags duplicate Ghana Cards', () => {
+    const a = buildImportRow(good, 2);
+    const b = buildImportRow(good, 3);
+    const rows = markDuplicates([a, b], ['GHA-999999999-9']);
+    expect(rows[0]!.include).toBe(true);
+    expect(rows[1]!.include).toBe(false);
+    expect(markDuplicates([a], ['GHA-123456789-0'])[0]!.include).toBe(false);
+  });
+});
+
+describe('xlsx template round trip', () => {
+  it('builds a template whose headings the importer understands', async () => {
+    const bytes = await buildTemplate();
+    const table = await readTable(bytes);
+    expect(table[0]).toHaveLength(COLUMNS.length);
+    const t = parseTable(table);
+    expect(t.missingRequired).toEqual([]);
+    expect(t.ignoredHeaders).toEqual([]);
+    expect(t.rows).toHaveLength(1); // the grey example row
+    expect(t.rows[0]!.issues).toEqual([]);
+  });
+});
+
+describe('commitRows', () => {
+  it('creates a draft client with the person as proprietor', async () => {
+    await db.clients.clear();
+    const row = buildImportRow({ ...good, businessName: 'Kofi Fresh', businessDigitalAddress: 'ws1436447', boxNumber: '12' }, 2);
+    expect(await commitRows([row, { ...row, include: false }])).toBe(1);
+    const [c] = await db.clients.toArray();
+    expect(c!.label).toBe('Kofi Fresh');
+    expect(c!.people).toHaveLength(1);
+    const reg = c!.registration as { proprietorId?: string; businessName?: string; registeredOffice?: { digitalAddress?: string }; postal?: { number?: string } };
+    expect(reg.proprietorId).toBe(c!.people[0]!.id);
+    expect(reg.businessName).toBe('Kofi Fresh');
+    expect(reg.registeredOffice?.digitalAddress).toBe('WS-143-6447');
+    expect(reg.postal?.number).toBe('12');
+  });
+});
+

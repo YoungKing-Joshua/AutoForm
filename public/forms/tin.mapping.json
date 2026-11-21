@@ -1,0 +1,1071 @@
+{
+ "form": "tin",
+ "version": 1,
+ "fields": [
+  {
+   "type": "check",
+   "key": "registered.yes",
+   "page": 0,
+   "x": 265.56,
+   "y": 126.12,
+   "w": 10.32,
+   "h": 11.76
+  },
+  {
+   "type": "check",
+   "key": "registered.no",
+   "page": 0,
+   "x": 317.16,
+   "y": 126.12,
+   "w": 10.32,
+   "h": 11.76
+  },
+  {
+   "type": "check",
+   "key": "category.self",
+   "page": 0,
+   "x": 213.96,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "check",
+   "key": "category.employee",
+   "page": 0,
+   "x": 296.52,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "check",
+   "key": "category.mission",
+   "page": 0,
+   "x": 368.76,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "check",
+   "key": "category.other",
+   "page": 0,
+   "x": 492.6,
+   "y": 152.76,
+   "w": 10.32,
+   "h": 10.32
+  },
+  {
+   "type": "text",
+   "key": "category.employer",
+   "page": 0,
+   "x": 122.4,
+   "y": 167.52,
+   "w": 234.72,
+   "h": 12.36,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "category.otherSpecify",
+   "page": 0,
+   "x": 441.84,
+   "y": 167.04,
+   "w": 101.52,
+   "h": 12.84,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "title.mr",
+   "page": 0,
+   "x": 162.36,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "title.mrs",
+   "page": 0,
+   "x": 203.64,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "title.ms",
+   "page": 0,
+   "x": 255.24,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "title.other",
+   "page": 0,
+   "x": 296.52,
+   "y": 191.88,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "text",
+   "key": "title.specify",
+   "page": 0,
+   "x": 389.28,
+   "y": 181.8,
+   "w": 134.4,
+   "h": 13,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "firstName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 207.96,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "middleName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 223.92,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "lastName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 239.88,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "previousName",
+   "page": 0,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 255.84,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "gender.male",
+   "page": 0,
+   "x": 162.36,
+   "y": 272.4,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "gender.female",
+   "page": 0,
+   "x": 224.28,
+   "y": 272.4,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "occupation",
+   "page": 0,
+   "cols": 19,
+   "x": 358.44,
+   "cellW": 10.32,
+   "y": 271.8,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "marital.single",
+   "page": 0,
+   "x": 162.36,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.married",
+   "page": 0,
+   "x": 224.28,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.divorced",
+   "page": 0,
+   "x": 296.52,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.separated",
+   "page": 0,
+   "x": 368.76,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "marital.widowed",
+   "page": 0,
+   "x": 451.32,
+   "y": 288.36,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "dob",
+   "page": 0,
+   "cols": 10,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 303.72,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthTown",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 319.68,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthCountry",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 335.64,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthRegion",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 351.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "birthDistrict",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 367.56,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "nationality",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 383.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "resident.yes",
+   "page": 0,
+   "x": 162.36,
+   "y": 400.08,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "resident.no",
+   "page": 0,
+   "x": 213.96,
+   "y": 400.08,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "ssnit",
+   "page": 0,
+   "cols": 13,
+   "x": 399.72,
+   "cellW": 10.32,
+   "y": 399.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "other.importer",
+   "page": 0,
+   "x": 244.92,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "check",
+   "key": "other.exporter",
+   "page": 0,
+   "x": 317.16,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "check",
+   "key": "other.consultant",
+   "page": 0,
+   "x": 389.4,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "check",
+   "key": "other.none",
+   "page": 0,
+   "x": 471.96,
+   "y": 416.04,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "grid",
+   "key": "mother.maiden",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 437.16,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "mother.first",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 453.12,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "taxOffice",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 484.2,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "oldTin",
+   "page": 0,
+   "cols": 10,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 500.16,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "irsFile",
+   "page": 0,
+   "cols": 20,
+   "x": 348.12,
+   "cellW": 10.32,
+   "y": 500.16,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "id.national",
+   "page": 0,
+   "x": 162.36,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "id.voters",
+   "page": 0,
+   "x": 234.6,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "id.driver",
+   "page": 0,
+   "x": 306.84,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "id.passport",
+   "page": 0,
+   "x": 502.92,
+   "y": 527.28,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "grid",
+   "key": "id.number",
+   "page": 0,
+   "cols": 16,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 542.64,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.issueDate",
+   "page": 0,
+   "cols": 10,
+   "x": 379.08,
+   "cellW": 10.32,
+   "y": 542.64,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.expiryDate",
+   "page": 0,
+   "cols": 10,
+   "x": 141.72,
+   "cellW": 10.32,
+   "y": 558.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.country",
+   "page": 0,
+   "cols": 16,
+   "x": 389.4,
+   "cellW": 10.32,
+   "y": 559.25,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "id.place",
+   "page": 0,
+   "cols": 25,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 574.56,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.houseNo",
+   "page": 0,
+   "cols": 8,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 601.08,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.building",
+   "page": 0,
+   "cols": 24,
+   "x": 306.84,
+   "cellW": 10.32,
+   "y": 601.08,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.street",
+   "page": 0,
+   "cols": 34,
+   "x": 203.64,
+   "cellW": 10.32,
+   "y": 617.04,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.city",
+   "page": 0,
+   "cols": 25,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 632.65,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.area",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 648.96,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.postcode",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 664.92,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.country",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 680.88,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.region",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.06,
+   "y": 696.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "res.district",
+   "page": 0,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 712.56,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "postal.same",
+   "page": 1,
+   "x": 255.24,
+   "y": 23.64,
+   "w": 10.32,
+   "h": 11.52
+  },
+  {
+   "type": "grid",
+   "key": "postal.careOf1",
+   "page": 1,
+   "cols": 38,
+   "x": 163.36,
+   "cellW": 10.26,
+   "y": 35.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.careOf2",
+   "page": 1,
+   "cols": 21,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 51.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "postal.pobox",
+   "page": 1,
+   "x": 183.0,
+   "y": 68.04,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "postal.pmb",
+   "page": 1,
+   "x": 255.24,
+   "y": 68.04,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "check",
+   "key": "postal.dtd",
+   "page": 1,
+   "x": 306.84,
+   "y": 68.04,
+   "w": 10.32,
+   "h": 13.08
+  },
+  {
+   "type": "grid",
+   "key": "postal.number",
+   "page": 1,
+   "cols": 13,
+   "x": 420.36,
+   "cellW": 10.32,
+   "y": 67.92,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.region",
+   "page": 1,
+   "cols": 38,
+   "x": 163.01,
+   "cellW": 10.32,
+   "y": 83.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.town",
+   "page": 1,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 98.88,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "postal.area",
+   "page": 1,
+   "cols": 38,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 114.24,
+   "cellH": 13.6,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "phone.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 141.24,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "phone.landline",
+   "page": 1,
+   "cols": 10,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 140.76,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "mobile.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 368.76,
+   "cellW": 10.32,
+   "y": 141.24,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "mobile",
+   "page": 1,
+   "cols": 10,
+   "x": 389.4,
+   "cellW": 10.32,
+   "y": 140.76,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "fax.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 157.92,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "fax",
+   "page": 1,
+   "cols": 10,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 157.44,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "email.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 174.6,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "email",
+   "page": 1,
+   "cols": 36,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 174.12,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "web.purpose",
+   "page": 1,
+   "cols": 1,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 191.28,
+   "cellH": 13.12,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "website",
+   "page": 1,
+   "cols": 36,
+   "x": 183.0,
+   "cellW": 10.32,
+   "y": 190.8,
+   "cellH": 14.08,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "prefer.mobile",
+   "page": 1,
+   "x": 203.64,
+   "y": 208.8,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "prefer.email",
+   "page": 1,
+   "x": 265.56,
+   "y": 208.8,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "prefer.letter",
+   "page": 1,
+   "x": 327.48,
+   "y": 208.8,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "paragraph",
+   "key": "business.nature",
+   "page": 1,
+   "x": 163.2,
+   "y": 237.6,
+   "w": 390.0,
+   "lineH": 15.36,
+   "lines": 2,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.turnover",
+   "page": 1,
+   "cols": 13,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 267.36,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.employees",
+   "page": 1,
+   "cols": 15,
+   "x": 399.72,
+   "cellW": 10.32,
+   "y": 267.36,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "check",
+   "key": "business.rgd.yes",
+   "page": 1,
+   "x": 265.56,
+   "y": 283.92,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "check",
+   "key": "business.rgd.no",
+   "page": 1,
+   "x": 317.16,
+   "y": 283.92,
+   "w": 10.32,
+   "h": 12.36
+  },
+  {
+   "type": "text",
+   "key": "business.name",
+   "page": 1,
+   "x": 60.48,
+   "y": 313.56,
+   "w": 307.44,
+   "h": 12.0,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.oldTin",
+   "page": 1,
+   "cols": 10,
+   "x": 368.76,
+   "cellW": 10.32,
+   "y": 312.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.rgdNumber",
+   "page": 1,
+   "cols": 8,
+   "x": 471.96,
+   "cellW": 10.32,
+   "y": 312.6,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.houseNo",
+   "page": 1,
+   "cols": 9,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 354.12,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.building",
+   "page": 1,
+   "cols": 22,
+   "x": 317.16,
+   "cellW": 10.32,
+   "y": 354.12,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.street",
+   "page": 1,
+   "cols": 33,
+   "x": 203.64,
+   "cellW": 10.32,
+   "y": 369.24,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.city",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 384.36,
+   "cellH": 12.52,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.area",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 399.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.postcode",
+   "page": 1,
+   "cols": 10,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 415.44,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.country",
+   "page": 1,
+   "cols": 27,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 431.16,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.region",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 446.52,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "business.district",
+   "page": 1,
+   "cols": 37,
+   "x": 162.36,
+   "cellW": 10.32,
+   "y": 462.48,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "text",
+   "key": "declaration.name",
+   "page": 1,
+   "x": 69.36,
+   "y": 495.84,
+   "w": 196.32,
+   "h": 11.4,
+   "size": 9.5
+  },
+  {
+   "type": "grid",
+   "key": "declaration.date",
+   "page": 1,
+   "cols": 10,
+   "x": 265.56,
+   "cellW": 10.32,
+   "y": 540.24,
+   "cellH": 13.36,
+   "size": 9.5
+  },
+  {
+   "type": "signature",
+   "key": "declaration.signature",
+   "page": 1,
+   "x": 66.0,
+   "y": 505.84,
+   "w": 120,
+   "h": 32
+  }
+ ]
+}

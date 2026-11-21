@@ -1,0 +1,3016 @@
+=== FILE: README.md ===
+# BizReg Filler
+
+Fills Ghana ORC registration forms (Form A: sole proprietorship, Form 3: company with shares) from one client record.
+Everything runs in the browser; data is stored locally in IndexedDB.
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # typecheck + production build (PWA)
+```
+
+## Rebuild from a bundled TXT
+
+```bash
+node scripts/split-txt.mjs phase1.txt .
+```
+
+## Blank forms
+
+Copy the ORC PDFs into `public/forms/` with these names (they are not part of the TXT bundles):
+
+```
+public/forms/form-a.pdf    Form A, sole proprietorship
+public/forms/form-3.pdf    Form 3, company with shares
+```
+
+## Layout
+
+```
+src/schema/              Zod schemas: the single source of truth for client data
+src/lib/                 names, formatting, merge helpers
+src/domain/              ClientDoc type and the readiness (validation) check
+src/db/                  Dexie database, client repository, backup/restore
+src/engine/              the form-filling engine
+  mapping.ts               where each value goes on a PDF (grid / check / text / paragraph)
+  fillPdf.ts               write values onto the blank PDF (A4 fit, merged or overlay)
+  printSettings.ts         paper, offsets, scale (saved per form)
+  gridDetect.ts            finds the printed boxes so clicks snap to them
+  pdfRender.ts             pdf.js helpers for the calibration screen
+  alignmentSheet.ts        one-page printer scale/offset check
+src/forms/               one folder per form: key list + values builder
+src/features/calibrate/  the "Calibrate forms" screen
+public/forms/            blank PDFs and their <form-id>.mapping.json
+```
+
+## How filling works
+
+1. `forms/<form>/values.ts` turns a client record into values: BLOCK-CAPITAL text and true/false ticks, keyed like `proprietor.firstName`.
+2. `public/forms/<form-id>.mapping.json` says where each key goes on the PDF (coordinates in points from the top-left).
+3. `engine/fillPdf.ts` draws the values onto the blank form, scaled to A4. One character per printed box.
+
+## Calibrating a form
+
+Open **Calibrate forms**, pick a field on the right, then click the first box of that field on the page. The tool snaps to the printed boxes. Adjust with the number boxes or arrow keys (Shift = 1 pt). **Preview** shows the result. **Save** keeps it in this browser; **Export JSON** gives the file to put in `public/forms/`.
+
+## Notes
+
+- Data never leaves the device. Clearing site data deletes it: export a backup regularly.
+- Form limits for now: 2 directors, 2 subscribers (more needs the ORC supplementary sheets).
+
+## Daily use
+
+1. **Import** tab: download the client template (.xlsx), send it to clients, import the filled file. Check the name split, then import. Or add a client by hand on the **Clients** tab.
+2. Open a client: add people, fill the business details (and, for Form 3, the company, directors, secretary, subscribers, auditor and shares), upload each person's signature photo.
+3. **Fill & print**: Preview, check the warnings, Download PDF, print on A4. Use the alignment sheet once per printer to set the shift/scale; it is remembered.
+4. **Export a backup** regularly: it includes clients, signatures and print settings. Clearing browser data erases everything.
+
+## What Form 3 does not fill
+
+Corporate secretary (M), corporate subscribers (R), trustees (S, T), the other-place-of-business and register-of-members blocks (G, H), witness (U), beneficial owner (V) and office-use boxes are left blank on purpose. Directors/subscribers beyond two need the ORC supplementary sheets. Emails longer than the 17 printed boxes are cut off and flagged: write the rest by hand.
+
+## Signatures
+
+A signature photo is converted to dark ink on a transparent background and stored only in this browser. It is placed on the dotted lines (Form A: applicant; Form 3: directors, secretary, attestation blocks, subscribers). Untick "Include saved signatures" to sign everything by hand. Signature boxes can be moved in the Calibrate tool like any other field.
+
+=== FILE: src/db/backup.ts ===
+import { z } from 'zod';
+import type { ClientDoc } from '../domain/client';
+import { db } from './db';
+
+const BACKUP_VERSION = 1;
+const LAST_BACKUP = 'lastBackup';
+
+function toBase64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const fromBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
+/** When the last backup was downloaded (ms since epoch), if ever. */
+export async function getLastBackup(): Promise<number | undefined> {
+  const row = await db.settings.get(LAST_BACKUP);
+  return typeof row?.value === 'number' ? row.value : undefined;
+}
+
+const backupSchema = z.object({
+  app: z.literal('bizreg-filler'),
+  version: z.literal(BACKUP_VERSION),
+  exportedAt: z.number(),
+  /** personId -> signature PNG, base64. Added after the first release; older backups simply lack it. */
+  signatures: z.record(z.string(), z.string()).optional(),
+  /** Print offsets and saved calibrations ("print:*", "mapping:*"). */
+  settings: z.record(z.string(), z.unknown()).optional(),
+  clients: z.array(
+    z.looseObject({
+      id: z.string().min(1),
+      label: z.string(),
+      kind: z.enum(['sole', 'company']),
+      status: z.enum(['draft', 'printed', 'filed']),
+      people: z.array(z.looseObject({ id: z.string().min(1) })),
+      registration: z.looseObject({}),
+      createdAt: z.number(),
+      updatedAt: z.number(),
+    }),
+  ),
+});
+
+/** Whole database as a JSON string. Contains personal data: store the file somewhere safe. */
+export async function exportBackup(): Promise<string> {
+  const clients = await db.clients.toArray();
+  const signatures: Record<string, string> = {};
+  const settings: Record<string, unknown> = {};
+  for (const row of await db.settings.toArray()) {
+    if (row.key.startsWith('signature:') && row.value instanceof Uint8Array) signatures[row.key.slice(10)] = toBase64(row.value);
+    else if (row.key.startsWith('print:') || row.key.startsWith('mapping:')) settings[row.key] = row.value;
+  }
+  const now = Date.now();
+  await db.settings.put({ key: LAST_BACKUP, value: now });
+  return JSON.stringify({ app: 'bizreg-filler', version: BACKUP_VERSION, exportedAt: now, signatures, settings, clients }, null, 2);
+}
+
+export interface ImportResult {
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
+/**
+ * Restore from a backup string.
+ * - "merge": keep whichever copy of each client was edited last.
+ * - "replace": wipe the database first.
+ */
+export async function importBackup(json: string, mode: 'merge' | 'replace'): Promise<ImportResult> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    throw new Error('That file is not valid JSON');
+  }
+  const parsed = backupSchema.safeParse(raw);
+  if (!parsed.success) throw new Error('That file is not a BizReg Filler backup');
+  const incoming = parsed.data.clients as unknown as ClientDoc[];
+
+  const sigRows = Object.entries(parsed.data.signatures ?? {}).map(([id, b64]) => ({ key: `signature:${id}`, value: fromBase64(b64) }));
+  const settingRows = Object.entries(parsed.data.settings ?? {}).map(([key, value]) => ({ key, value }));
+
+  return db.transaction('rw', db.clients, db.settings, async () => {
+    if (mode === 'replace') {
+      await db.clients.clear();
+      const old = await db.settings.toCollection().primaryKeys();
+      await db.settings.bulkDelete(old.filter((k) => /^(signature|print|mapping):/.test(String(k))));
+      await db.clients.bulkAdd(incoming);
+      await db.settings.bulkPut([...sigRows, ...settingRows]);
+      return { added: incoming.length, updated: 0, skipped: 0 };
+    }
+    // merge: signatures are filled in only where this device has none; local print settings win
+    const have = new Set((await db.settings.toCollection().primaryKeys()).map(String));
+    await db.settings.bulkPut([...sigRows, ...settingRows].filter((r) => !have.has(r.key)));
+    const existing = await db.clients.bulkGet(incoming.map((c) => c.id));
+    const result: ImportResult = { added: 0, updated: 0, skipped: 0 };
+    const toPut: ClientDoc[] = [];
+    incoming.forEach((c, i) => {
+      const cur = existing[i];
+      if (!cur) {
+        result.added++;
+        toPut.push(c);
+      } else if (c.updatedAt > cur.updatedAt) {
+        result.updated++;
+        toPut.push(c);
+      } else {
+        result.skipped++;
+      }
+    });
+    await db.clients.bulkPut(toPut);
+    return result;
+  });
+}
+
+=== FILE: src/db/clients.ts ===
+import type { ClientDoc, PersonDraft } from '../domain/client';
+import { mergeDeep } from '../lib/merge';
+import type { DeepPartial } from '../lib/types';
+import type { PersonInput } from '../schema/person';
+import type { RegistrationInput, RegistrationKind } from '../schema/registration';
+import { db } from './db';
+import { deleteSignature } from './signatures';
+
+const newId = () => crypto.randomUUID();
+
+async function mutate(id: string, fn: (doc: ClientDoc) => ClientDoc): Promise<ClientDoc> {
+  return db.transaction('rw', db.clients, async () => {
+    const doc = await db.clients.get(id);
+    if (!doc) throw new Error(`Client ${id} not found`);
+    const next = { ...fn(doc), updatedAt: Date.now() };
+    await db.clients.put(next);
+    return next;
+  });
+}
+
+export async function createClient(kind: RegistrationKind, label: string): Promise<ClientDoc> {
+  const now = Date.now();
+  const doc: ClientDoc = {
+    id: newId(),
+    label: label.trim() || (kind === 'sole' ? 'New sole proprietorship' : 'New company'),
+    kind,
+    status: 'draft',
+    people: [],
+    registration: { kind } as DeepPartial<RegistrationInput>,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.clients.add(doc);
+  return doc;
+}
+
+export const getClient = (id: string) => db.clients.get(id);
+
+export const listClients = () => db.clients.orderBy('updatedAt').reverse().toArray();
+
+export async function deleteClient(id: string): Promise<void> {
+  const doc = await db.clients.get(id);
+  await db.clients.delete(id);
+  await Promise.all((doc?.people ?? []).map((p) => deleteSignature(p.id)));
+}
+
+export const patchClient = (id: string, patch: Partial<Pick<ClientDoc, 'label' | 'status' | 'notes'>>) =>
+  mutate(id, (doc) => ({ ...doc, ...patch }));
+
+export const updateRegistration = (id: string, patch: DeepPartial<RegistrationInput>) =>
+  mutate(id, (doc) => ({ ...doc, registration: mergeDeep(doc.registration, patch) }));
+
+export async function addPerson(clientId: string, seed: DeepPartial<PersonInput> = {}): Promise<PersonDraft> {
+  const person: PersonDraft = { nationality: 'Ghanaian', ...seed, id: newId() };
+  await mutate(clientId, (doc) => ({ ...doc, people: [...doc.people, person] }));
+  return person;
+}
+
+export const updatePerson = (clientId: string, personId: string, patch: DeepPartial<PersonInput>) =>
+  mutate(clientId, (doc) => ({
+    ...doc,
+    people: doc.people.map((p) => (p.id === personId ? { ...mergeDeep(p, patch), id: personId } : p)),
+  }));
+
+/** Remove a person and clear every role that pointed at them, so no form references a ghost. */
+export const removePerson = async (clientId: string, personId: string) => {
+  await deleteSignature(personId);
+  return removePersonFromDoc(clientId, personId);
+};
+
+const removePersonFromDoc = (clientId: string, personId: string) =>
+  mutate(clientId, (doc) => {
+    const r = { ...doc.registration } as Record<string, unknown>;
+    if (r.proprietorId === personId) delete r.proprietorId;
+    if (r.secretaryId === personId) delete r.secretaryId;
+    if (Array.isArray(r.directorIds)) r.directorIds = r.directorIds.filter((id) => id !== personId);
+    if (Array.isArray(r.subscribers)) {
+      r.subscribers = r.subscribers.filter((s: { personId?: string }) => s?.personId !== personId);
+    }
+    return {
+      ...doc,
+      people: doc.people.filter((p) => p.id !== personId),
+      registration: r as DeepPartial<RegistrationInput>,
+    };
+  });
+
+=== FILE: src/db/signatures.ts ===
+import { db } from './db';
+
+const key = (personId: string) => `signature:${personId}`;
+
+/** Processed signature PNG (transparent background) for one person, kept only in this browser. */
+export async function saveSignature(personId: string, png: Uint8Array): Promise<void> {
+  await db.settings.put({ key: key(personId), value: png });
+}
+
+export async function getSignature(personId: string): Promise<Uint8Array | undefined> {
+  const row = await db.settings.get(key(personId));
+  return row?.value instanceof Uint8Array ? row.value : undefined;
+}
+
+export const deleteSignature = (personId: string) => db.settings.delete(key(personId));
+
+/** Signatures for the given people, as { personId: png }. */
+export async function getSignatures(personIds: string[]): Promise<Record<string, Uint8Array>> {
+  const rows = await db.settings.bulkGet(personIds.map(key));
+  const out: Record<string, Uint8Array> = {};
+  rows.forEach((r, i) => {
+    if (r?.value instanceof Uint8Array) out[personIds[i]!] = r.value;
+  });
+  return out;
+}
+
+=== FILE: src/engine/fillPdf.ts ===
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
+import { fieldBounds, resolveGrid, type Field, type Mapping, type SignatureField } from './mapping';
+import { DEFAULT_PRINT, computeTransform, type PrintSettings, type Transform } from './printSettings';
+import { sanitizeForPdf, wrapGrid, wrapWords } from './text';
+
+export type FormValue = string | boolean | undefined;
+/** What to write, keyed by field key (e.g. "proprietor.firstName"). Text is drawn as given: make it BLOCK CAPITALS first. */
+export type FormValues = Record<string, FormValue>;
+
+export interface FillWarning {
+  key: string;
+  message: string;
+}
+
+export interface FillOptions {
+  settings?: PrintSettings;
+  /** Draw every mapped field's outline and key, to check a mapping against the form. */
+  debug?: boolean;
+  /** Zero-based page numbers to output (default: all). */
+  pages?: number[];
+  /** Signature PNGs by signature field key. Fields without an image are left blank for a pen. */
+  images?: Record<string, Uint8Array>;
+}
+
+export interface FillResult {
+  bytes: Uint8Array;
+  warnings: FillWarning[];
+}
+
+const CAP_HEIGHT = 0.716; // Helvetica cap height, as a fraction of the font size
+const INK = rgb(0.04, 0.04, 0.1);
+
+/**
+ * Write values onto a blank form PDF.
+ * merged mode: output = the blank page (scaled to the paper) plus the text. overlay mode: text only.
+ */
+export async function fillForm(
+  pdfBytes: Uint8Array,
+  mapping: Mapping,
+  values: FormValues,
+  opts: FillOptions = {},
+): Promise<FillResult> {
+  const settings = opts.settings ?? DEFAULT_PRINT;
+  const warnings: FillWarning[] = [];
+  const src = await PDFDocument.load(pdfBytes);
+  const out = await PDFDocument.create();
+  const signatureCache = new Map<Uint8Array, PDFImage>(); // one embed per image, however many places it is used
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const labelFont = await out.embedFont(StandardFonts.Helvetica);
+
+  const pageCount = src.getPageCount();
+  const pages = opts.pages ?? Array.from({ length: pageCount }, (_, i) => i);
+
+  for (const i of pages) {
+    if (i < 0 || i >= pageCount) continue;
+    const srcPage = src.getPage(i);
+    const { width: W, height: H } = srcPage.getSize();
+    const T = computeTransform(settings, W, H);
+    const page = out.addPage([T.outW, T.outH]);
+
+    if (settings.mode === 'merged') {
+      const [embedded] = await out.embedPdf(src, [i]);
+      page.drawPage(embedded!, { x: T.ox, y: T.outH - T.oy - H * T.s, width: W * T.s, height: H * T.s });
+    }
+
+    for (const f of mapping.fields.filter((m) => m.page === i)) {
+      if (opts.debug) drawDebug(page, labelFont, f, T);
+      if (f.type === 'signature') {
+        const png = opts.images?.[f.key];
+        if (png) {
+          try {
+            let emb = signatureCache.get(png);
+            if (!emb) signatureCache.set(png, (emb = await out.embedPng(png)));
+            drawSignature(page, emb, f, T);
+          } catch {
+            warnings.push({ key: f.key, message: 'Signature image could not be read; left blank' });
+          }
+        }
+        continue;
+      }
+      const v = values[f.key];
+      if (v === undefined || v === '' || v === false) continue;
+      drawField(page, font, f, v, T, warnings);
+    }
+  }
+
+  // Values the caller supplied that have nowhere to go on the form.
+  const mappedKeys = new Set(mapping.fields.map((f) => f.key));
+  for (const [k, v] of Object.entries(values)) {
+    if ((v === undefined || v === '' || v === false) || mappedKeys.has(k)) continue;
+    warnings.push({ key: k, message: 'Has a value but no place on the form (not mapped yet)' });
+  }
+
+  return { bytes: await out.save(), warnings };
+}
+
+/** Fit the image inside the field box, keeping its shape, centred and sitting on the bottom edge. */
+function drawSignature(page: PDFPage, img: PDFImage, f: SignatureField, T: Transform) {
+  const k = Math.min(f.w / img.width, f.h / img.height);
+  const w = img.width * k;
+  const h = img.height * k;
+  const x = f.x + (f.w - w) / 2;
+  const yBottom = f.y + f.h;
+  page.drawImage(img, { x: T.ox + x * T.s, y: T.outH - (T.oy + yBottom * T.s), width: w * T.s, height: h * T.s });
+}
+
+function drawField(page: PDFPage, font: PDFFont, f: Field, v: string | true, T: Transform, warnings: FillWarning[]) {
+  const X = (x: number) => T.ox + x * T.s;
+  const Y = (y: number) => T.outH - (T.oy + y * T.s);
+
+  if (f.type === 'check') {
+    if (v !== true && !/^(true|yes|x|1)$/i.test(String(v))) return;
+    const p = (fx: number, fy: number) => ({ x: X(f.x + f.w * fx), y: Y(f.y + f.h * fy) });
+    const thickness = Math.max(0.9, Math.min(f.w, f.h) * 0.13) * T.s;
+    page.drawLine({ start: p(0.2, 0.55), end: p(0.42, 0.8), thickness, color: INK });
+    page.drawLine({ start: p(0.42, 0.8), end: p(0.82, 0.2), thickness, color: INK });
+    return;
+  }
+
+  if (typeof v !== 'string') return;
+  const clean = sanitizeForPdf(v);
+  if (clean.replaced.length) {
+    warnings.push({ key: f.key, message: `Characters not printable, replaced with "?": ${[...new Set(clean.replaced)].join(' ')}` });
+  }
+  const text = clean.text;
+
+  if (f.type === 'grid') {
+    const g = resolveGrid(f);
+    const layout = wrapGrid(text, g.cols, g.rows);
+    if (layout.truncated) {
+      warnings.push({ key: f.key, message: `Too long for ${g.cols}×${g.rows} boxes; the end was cut off` });
+    }
+    layout.lines.forEach((line, r) => {
+      const top = g.rowEdges[r]!;
+      const cellH = g.rowEdges[r + 1]! - top;
+      [...line].forEach((ch, c) => {
+        if (ch === ' ') return;
+        const left = g.colEdges[c]!;
+        const cellW = g.colEdges[c + 1]! - left;
+        const size = Math.min(f.size ?? 10, cellH * 0.72, cellW * 0.9);
+        const w = font.widthOfTextAtSize(ch, size);
+        if (f.clear) {
+          const inset = 0.9;
+          page.drawRectangle({
+            x: X(left + inset),
+            y: Y(top + cellH - inset),
+            width: (cellW - 2 * inset) * T.s,
+            height: (cellH - 2 * inset) * T.s,
+            color: rgb(1, 1, 1),
+          });
+        }
+        const cx = left + cellW / 2;
+        const baseline = top + cellH / 2 + (CAP_HEIGHT * size) / 2;
+        page.drawText(ch, { x: X(cx) - (w * T.s) / 2, y: Y(baseline), size: size * T.s, font, color: INK });
+      });
+    });
+    return;
+  }
+
+  if (f.type === 'text') {
+    let size = Math.min(f.size ?? 9, f.h * 0.8);
+    const width = font.widthOfTextAtSize(text, size);
+    if (width > f.w) size = Math.max(5.5, (size * f.w) / width);
+    let shown = text;
+    while (shown.length > 1 && font.widthOfTextAtSize(shown, size) > f.w) shown = shown.slice(0, -1);
+    if (shown.length < text.length) warnings.push({ key: f.key, message: 'Too long for the line; the end was cut off' });
+    const baseline = f.y + f.h / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(shown, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+    return;
+  }
+
+  if (f.type !== 'paragraph') return;
+  const size = f.size ?? 9;
+  const layout = wrapWords(text, font, size, f.w - 2, f.lines);
+  if (layout.truncated) warnings.push({ key: f.key, message: `Too long for ${f.lines} lines; the end was cut off` });
+  layout.lines.forEach((line, i) => {
+    const baseline = f.y + i * f.lineH + f.lineH / 2 + (CAP_HEIGHT * size) / 2;
+    page.drawText(line, { x: X(f.x + 1), y: Y(baseline), size: size * T.s, font, color: INK });
+  });
+}
+
+function drawDebug(page: PDFPage, font: PDFFont, f: Field, T: Transform) {
+  const b = fieldBounds(f);
+  const x = T.ox + b.x * T.s;
+  const yTop = T.outH - (T.oy + b.y * T.s);
+  page.drawRectangle({
+    x,
+    y: yTop - b.h * T.s,
+    width: b.w * T.s,
+    height: b.h * T.s,
+    borderColor: rgb(0.85, 0.1, 0.1),
+    borderWidth: 0.5,
+    opacity: 0,
+    borderOpacity: 0.8,
+  });
+  page.drawText(sanitizeForPdf(f.key).text, { x: x + 1, y: yTop + 1, size: 3.6 * T.s, font, color: rgb(0.85, 0.1, 0.1) });
+}
+
+/**
+ * Values that fill every mapped box with characters and tick every check, to eyeball a mapping's
+ * alignment (and wrapping) without any client data.
+ */
+export function stressValues(mapping: Mapping): FormValues {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const out: FormValues = {};
+  for (const f of mapping.fields) {
+    if (f.type === 'check') out[f.key] = true;
+    else if (f.type === 'grid') out[f.key] = alphabet.repeat(Math.ceil((f.cols * (f.rows ?? 1)) / alphabet.length)).slice(0, f.cols * (f.rows ?? 1));
+    else if (f.type === 'text') out[f.key] = 'SAMPLE TEXT';
+    else if (f.type === 'paragraph') out[f.key] = 'SAMPLE PARAGRAPH TEXT '.repeat(40);
+  }
+  return out;
+}
+
+=== FILE: src/engine/mapping.ts ===
+import { z } from 'zod';
+
+/**
+ * A mapping says WHERE each value goes on a blank PDF. Coordinates are PDF points measured
+ * from the TOP-LEFT of the original (unscaled) page, so they match what you see on screen.
+ *
+ * Four field types:
+ *  - grid:      one character per box, wrapping across rows (most fields on the ORC forms)
+ *  - check:     a tick drawn in a box when the value is true
+ *  - text:      one line of text in a rectangle, shrunk to fit
+ *  - paragraph: word-wrapped text over ruled lines
+ */
+const base = { key: z.string().min(1), page: z.number().int().min(0) };
+const num = z.number();
+
+export const gridFieldSchema = z.object({
+  type: z.literal('grid'),
+  ...base,
+  cols: z.number().int().min(1),
+  rows: z.number().int().min(1).optional(),
+  /** Uniform grid: top-left of the first cell and the cell size. */
+  x: num.optional(),
+  y: num.optional(),
+  cellW: num.positive().optional(),
+  cellH: num.positive().optional(),
+  /** Irregular grid: explicit edges (cols + 1 values / rows + 1 values). Overrides x/cellW and y/cellH. */
+  colEdges: z.array(num).min(2).optional(),
+  rowEdges: z.array(num).min(2).optional(),
+  size: num.positive().optional(),
+  /** Paint over each box's printed content (e.g. the blue "D D M M Y Y Y Y" hints) before writing in it. */
+  clear: z.boolean().optional(),
+});
+
+export const checkFieldSchema = z.object({
+  type: z.literal('check'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+});
+
+export const textFieldSchema = z.object({
+  type: z.literal('text'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+  size: num.positive().optional(),
+});
+
+export const paragraphFieldSchema = z.object({
+  type: z.literal('paragraph'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  lineH: num.positive(),
+  lines: z.number().int().min(1),
+  size: num.positive().optional(),
+});
+
+/** A rectangle where a person's signature image is placed (above the dotted line). */
+export const signatureFieldSchema = z.object({
+  type: z.literal('signature'),
+  ...base,
+  x: num,
+  y: num,
+  w: num.positive(),
+  h: num.positive(),
+});
+
+export const fieldSchema = z.discriminatedUnion('type', [
+  gridFieldSchema,
+  checkFieldSchema,
+  textFieldSchema,
+  paragraphFieldSchema,
+  signatureFieldSchema,
+]);
+
+export const mappingSchema = z.object({
+  form: z.string().min(1),
+  version: z.literal(1),
+  fields: z.array(fieldSchema),
+});
+
+export type GridField = z.infer<typeof gridFieldSchema>;
+export type CheckField = z.infer<typeof checkFieldSchema>;
+export type TextField = z.infer<typeof textFieldSchema>;
+export type ParagraphField = z.infer<typeof paragraphFieldSchema>;
+export type SignatureField = z.infer<typeof signatureFieldSchema>;
+export type Field = z.infer<typeof fieldSchema>;
+export type Mapping = z.infer<typeof mappingSchema>;
+export type FieldType = Field['type'];
+
+export interface ResolvedGrid {
+  cols: number;
+  rows: number;
+  colEdges: number[];
+  rowEdges: number[];
+}
+
+function uniform(start: number | undefined, step: number | undefined, n: number, what: string): number[] {
+  if (start === undefined || step === undefined) {
+    throw new Error(`grid needs ${what} edges, or both its start and cell size`);
+  }
+  return Array.from({ length: n + 1 }, (_, i) => start + i * step);
+}
+
+/** Turn a grid field into explicit column and row edges. Throws if it is inconsistent. */
+export function resolveGrid(f: GridField): ResolvedGrid {
+  const rows = f.rows ?? 1;
+  const colEdges = f.colEdges ?? uniform(f.x, f.cellW, f.cols, 'column');
+  const rowEdges = f.rowEdges ?? uniform(f.y, f.cellH, rows, 'row');
+  if (colEdges.length !== f.cols + 1) throw new Error(`colEdges has ${colEdges.length} values, expected ${f.cols + 1}`);
+  if (rowEdges.length !== rows + 1) throw new Error(`rowEdges has ${rowEdges.length} values, expected ${rows + 1}`);
+  return { cols: f.cols, rows, colEdges, rowEdges };
+}
+
+export interface MappingCheck {
+  mapping?: Mapping;
+  issues: string[];
+}
+
+/** Parse and sanity-check a mapping from untrusted JSON (a file, or an edit in the calibration tool). */
+export function validateMapping(raw: unknown): MappingCheck {
+  const parsed = mappingSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { issues: parsed.error.issues.map((i) => `${i.path.join('.') || 'mapping'}: ${i.message}`) };
+  }
+  const issues: string[] = [];
+  parsed.data.fields.forEach((f, i) => {
+    if (f.type !== 'grid') return;
+    try {
+      resolveGrid(f);
+    } catch (e) {
+      issues.push(`fields.${i} (${f.key}): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
+  return issues.length ? { issues } : { mapping: parsed.data, issues };
+}
+
+/** Bounding box of a field in page points (top-left origin). */
+export function fieldBounds(f: Field): { x: number; y: number; w: number; h: number } {
+  switch (f.type) {
+    case 'grid': {
+      const g = resolveGrid(f);
+      const x0 = g.colEdges[0]!;
+      const y0 = g.rowEdges[0]!;
+      return { x: x0, y: y0, w: g.colEdges[g.cols]! - x0, h: g.rowEdges[g.rows]! - y0 };
+    }
+    case 'check':
+    case 'text':
+    case 'signature':
+      return { x: f.x, y: f.y, w: f.w, h: f.h };
+    case 'paragraph':
+      return { x: f.x, y: f.y, w: f.w, h: f.lineH * f.lines };
+  }
+}
+
+/** Move a field by (dx, dy) points. Edge arrays move with it. */
+export function nudgeField<T extends Field>(f: T, dx: number, dy: number): T {
+  const out = { ...f } as Field;
+  if (out.type === 'grid') {
+    if (out.colEdges) out.colEdges = out.colEdges.map((v) => v + dx);
+    if (out.rowEdges) out.rowEdges = out.rowEdges.map((v) => v + dy);
+    if (out.x !== undefined) out.x += dx;
+    if (out.y !== undefined) out.y += dy;
+  } else {
+    out.x += dx;
+    out.y += dy;
+  }
+  return out as T;
+}
+
+/** Round to 2 decimals so saved mappings stay readable. */
+export const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** One field per line: readable and easy to diff when you commit a calibrated mapping. */
+export function formatMapping(m: Mapping): string {
+  const head = `{\n "form": ${JSON.stringify(m.form)},\n "version": ${m.version},\n "fields": [\n`;
+  return head + m.fields.map((f) => '  ' + JSON.stringify(f)).join(',\n') + '\n ]\n}\n';
+}
+
+=== FILE: src/lib/signatureImage.ts ===
+export interface Rgba {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+/**
+ * Turn a photo or scan of a signature into ink on a transparent background:
+ * light pixels become transparent, dark pixels stay opaque, and the result is cropped to the ink.
+ * Returns undefined when the picture has no ink at all (a blank page).
+ */
+export function cleanSignature(src: Rgba, opts: { lo?: number; hi?: number; margin?: number } = {}): Rgba | undefined {
+  const { lo = 120, hi = 215, margin = 3 } = opts;
+  const { width: w, height: h } = src;
+  const out = new Uint8ClampedArray(src.data);
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const lum = 0.299 * src.data[i]! + 0.587 * src.data[i + 1]! + 0.114 * src.data[i + 2]!;
+      const a = lum >= hi ? 0 : lum <= lo ? 255 : Math.round(((hi - lum) / (hi - lo)) * 255);
+      const sourceAlpha = src.data[i + 3]!;
+      out[i + 3] = Math.round((a * sourceAlpha) / 255);
+      if (out[i + 3]! > 40) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return undefined;
+  const x0 = Math.max(0, minX - margin);
+  const y0 = Math.max(0, minY - margin);
+  const x1 = Math.min(w - 1, maxX + margin);
+  const y1 = Math.min(h - 1, maxY + margin);
+  const cw = x1 - x0 + 1;
+  const ch = y1 - y0 + 1;
+  const cropped = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    cropped.set(out.subarray(((y0 + y) * w + x0) * 4, ((y0 + y) * w + x1 + 1) * 4), y * cw * 4);
+  }
+  return { data: cropped, width: cw, height: ch };
+}
+
+/** Browser only: decode an image file, clean it, and return PNG bytes (max 900 px wide). */
+export async function fileToSignaturePng(file: Blob): Promise<Uint8Array> {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 900 / bmp.width);
+  const w = Math.max(1, Math.round(bmp.width * k));
+  const h = Math.max(1, Math.round(bmp.height * k));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.fillStyle = '#fff'; // transparent PNGs are flattened on white first, so the same rule applies to every upload
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bmp, 0, 0, w, h);
+  const cleaned = cleanSignature({ data: ctx.getImageData(0, 0, w, h).data, width: w, height: h });
+  if (!cleaned) throw new Error('No signature found in that picture: use a clear photo of dark ink on light paper');
+  const out = document.createElement('canvas');
+  out.width = cleaned.width;
+  out.height = cleaned.height;
+  out.getContext('2d')!.putImageData(new ImageData(cleaned.data as Uint8ClampedArray<ArrayBuffer>, cleaned.width, cleaned.height), 0, 0);
+  const blob = await new Promise<Blob | null>((r) => out.toBlob(r, 'image/png'));
+  if (!blob) throw new Error('Could not encode the signature');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+=== FILE: src/forms/form3/index.ts ===
+import { sampleCompanyClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_3_KEYS } from './keys';
+import { buildForm3Values } from './values';
+
+export const form3: FormDef = {
+  id: 'form-3',
+  title: 'Form 3: Company with shares',
+  kind: 'company',
+  pdfUrl: formUrl('form-3.pdf'),
+  mappingUrl: formUrl('form-3.mapping.json'),
+  keys: FORM_3_KEYS,
+  buildValues: buildForm3Values,
+  signers: (doc) => {
+    const r = doc.registration as { directorIds?: string[]; secretaryId?: string; subscribers?: { personId?: string }[]; attestation?: string };
+    const [d1, d2] = r.directorIds ?? [];
+    const out: Record<string, string | undefined> = {
+      'director1.signature': d1,
+      'director2.signature': d2,
+      'secretary.signature': r.secretaryId,
+      'subscriber1.signature': r.subscribers?.[0]?.personId,
+      'subscriber2.signature': r.subscribers?.[1]?.personId,
+    };
+    if (r.attestation === 'stamp') {
+      out['attest.stamp.director.signature'] = d1;
+      out['attest.stamp.secretary.signature'] = r.secretaryId;
+    } else {
+      out['attest.alt.director1.signature'] = d1;
+      out['attest.alt.director2.signature'] = d2;
+      out['attest.alt.secretary.signature'] = r.secretaryId;
+    }
+    return out;
+  },
+  sampleClient: sampleCompanyClient,
+};
+
+=== FILE: src/forms/form3/keys.ts ===
+import type { KeyDef } from '../types';
+
+/** Generated from the Form 3 mapping geometry. Every value Form 3 can take. */
+export const FORM_3_KEYS: KeyDef[] = [
+  { key: "constitution.registered", label: "Registered constitution", type: 'check', section: 'A', page: 0 },
+  { key: "constitution.standard", label: "Standard constitution", type: 'check', section: 'A', page: 0 },
+  { key: "company.name", label: "Company name", type: 'grid', section: 'A', page: 0, cols: 19, rows: 8 },
+  { key: "ending.ltd", label: "Ending: LTD", type: 'check', section: 'A', page: 0 },
+  { key: "ending.limitedCompany", label: "Ending: LIMITED COMPANY", type: 'check', section: 'A', page: 0 },
+  { key: "presentedBy.name", label: "Presented by: name", type: 'grid', section: 'A', page: 0, cols: 19, rows: 2 },
+  { key: "presentedBy.tin", label: "Presented by: TIN", type: 'grid', section: 'A', page: 0, cols: 13 },
+  { key: "sector.Legal", label: "Sector: Legal", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Utilities", label: "Sector: Utilities", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Tourism", label: "Sector: Tourism", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Insurance", label: "Sector: Insurance", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Agriculture", label: "Sector: Agriculture", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Oil and Gas", label: "Sector: Oil and Gas", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Construction", label: "Sector: Construction", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Telecom/ICT", label: "Sector: Telecom/ICT", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Estate/Housing", label: "Sector: Estate/Housing", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Education", label: "Sector: Education", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Quarry / Mining", label: "Sector: Quarry / Mining", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Entertainment", label: "Sector: Entertainment", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Food Industry", label: "Sector: Food Industry", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Manufacturing", label: "Sector: Manufacturing", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Pharmaceutical", label: "Sector: Pharmaceutical", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Security", label: "Sector: Security", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Media", label: "Sector: Media", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Shipping & Port", label: "Sector: Shipping & Port", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Hospitality", label: "Sector: Hospitality", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Health Care", label: "Sector: Health Care", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Securities/Brokers", label: "Sector: Securities/Brokers", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Commerce/ Trading", label: "Sector: Commerce/ Trading", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Banking and Finance", label: "Sector: Banking and Finance", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Sanitation", label: "Sector: Sanitation", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Transport/Aerospace", label: "Sector: Transport/Aerospace", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Estate/Housing", label: "Sector: Estate/Housing", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Fashion/Beautification", label: "Sector: Fashion/Beautification", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Refinery of Minerals", label: "Sector: Refinery of Minerals", type: 'check', section: 'B', page: 0 },
+  { key: "sector.Others", label: "Sector: Others", type: 'check', section: 'B', page: 0 },
+  { key: "sector.otherText", label: "Sector: \"Others\" description", type: 'paragraph', section: 'B', page: 0, lines: 3 },
+  { key: "isic.1", label: "ISIC code 1", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "isic.2", label: "ISIC code 2", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "isic.3", label: "ISIC code 3", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "isic.4", label: "ISIC code 4", type: 'grid', section: 'C', page: 0, cols: 19 },
+  { key: "business.activityDescription", label: "Business activities (if no ISIC code)", type: 'paragraph', section: 'C', page: 0, lines: 3 },
+  { key: "business.objects", label: "Nature of business / objects", type: 'paragraph', section: 'D', page: 0, lines: 6 },
+  { key: "office.digitalAddress", label: "Registered office: Digital address", type: 'grid', section: 'E', page: 1, cols: 10 },
+  { key: "office.houseNo", label: "Registered office: House / building / flat", type: 'grid', section: 'E', page: 1, cols: 17, rows: 3 },
+  { key: "office.street", label: "Registered office: Street name", type: 'grid', section: 'E', page: 1, cols: 17, rows: 2 },
+  { key: "office.city", label: "Registered office: City", type: 'grid', section: 'E', page: 1, cols: 17 },
+  { key: "office.district", label: "Registered office: District", type: 'grid', section: 'E', page: 1, cols: 17 },
+  { key: "office.region", label: "Registered office: Region", type: 'grid', section: 'E', page: 1, cols: 17 },
+  { key: "principal.same", label: "Principal place: same as registered office", type: 'check', section: 'F', page: 1 },
+  { key: "principal.digitalAddress", label: "Principal place: Digital address", type: 'grid', section: 'F', page: 1, cols: 10 },
+  { key: "principal.houseNo", label: "Principal place: House / building / flat", type: 'grid', section: 'F', page: 1, cols: 17, rows: 3 },
+  { key: "principal.street", label: "Principal place: Street name", type: 'grid', section: 'F', page: 1, cols: 17, rows: 2 },
+  { key: "principal.city", label: "Principal place: City", type: 'grid', section: 'F', page: 1, cols: 17 },
+  { key: "principal.district", label: "Principal place: District", type: 'grid', section: 'F', page: 1, cols: 17 },
+  { key: "principal.region", label: "Principal place: Region", type: 'grid', section: 'F', page: 1, cols: 17 },
+  { key: "postal.careOf", label: "Postal: C/O", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "postal.type.poBox", label: "Postal type: P O BOX", type: 'check', section: 'H', page: 1 },
+  { key: "postal.type.pmb", label: "Postal type: PMB", type: 'check', section: 'H', page: 1 },
+  { key: "postal.type.dtd", label: "Postal type: DTD", type: 'check', section: 'H', page: 1 },
+  { key: "postal.number", label: "Postal: Number", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "postal.town", label: "Postal: Town", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "postal.region", label: "Postal: Region", type: 'grid', section: 'H', page: 1, cols: 17 },
+  { key: "contact.phone1", label: "Contact: phone1", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.phone2", label: "Contact: phone2", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.mobile1", label: "Contact: mobile1", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.mobile2", label: "Contact: mobile2", type: 'grid', section: 'I', page: 1, cols: 17 },
+  { key: "contact.fax", label: "Contact: fax", type: 'grid', section: 'I', page: 2, cols: 17 },
+  { key: "contact.email", label: "Contact: email", type: 'grid', section: 'I', page: 2, cols: 17 },
+  { key: "contact.website", label: "Contact: website", type: 'grid', section: 'I', page: 2, cols: 17 },
+  { key: "director1.decl.insolvent.yes", label: "Director 1: declaration insolvent YES", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.insolvent.no", label: "Director 1: declaration insolvent NO", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.fraud.yes", label: "Director 1: declaration fraud YES", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.fraud.no", label: "Director 1: declaration fraud NO", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.promotion.yes", label: "Director 1: declaration promotion YES", type: 'check', section: 'J', page: 2 },
+  { key: "director1.decl.promotion.no", label: "Director 1: declaration promotion NO", type: 'check', section: 'J', page: 2 },
+  { key: "director1.statDecl", label: "Director 1: statutory declaration attached", type: 'check', section: 'J', page: 2 },
+  { key: "director1.consent", label: "Director 1: consent letter attached", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.mr", label: "Director 1: title MR", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.mrs", label: "Director 1: title MRS", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.miss", label: "Director 1: title MISS", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.ms", label: "Director 1: title MS", type: 'check', section: 'J', page: 2 },
+  { key: "director1.title.dr", label: "Director 1: title DR", type: 'check', section: 'J', page: 2 },
+  { key: "director1.firstName", label: "Director 1: First name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.middleName", label: "Director 1: Middle name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.lastName", label: "Director 1: Last name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.formerName", label: "Director 1: Former name", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.gender.male", label: "Director 1: Male", type: 'check', section: 'J', page: 2 },
+  { key: "director1.gender.female", label: "Director 1: Female", type: 'check', section: 'J', page: 2 },
+  { key: "director1.dob", label: "Director 1: Date of birth", type: 'grid', section: 'J', page: 2, cols: 8 },
+  { key: "director1.placeOfBirth", label: "Director 1: Place of birth", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.nationality", label: "Director 1: Nationality", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occupation", label: "Director 1: Occupation", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.mobile1", label: "Director 1: Mobile 1", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.mobile2", label: "Director 1: Mobile 2", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.fax", label: "Director 1: Fax", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.email", label: "Director 1: Email", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.tin", label: "Director 1: TIN", type: 'grid', section: 'J', page: 2, cols: 13 },
+  { key: "director1.ghanaCard", label: "Director 1: Ghana Card", type: 'grid', section: 'J', page: 2, cols: 11 },
+  { key: "director1.res.digitalAddress", label: "Director 1 residential: Digital address", type: 'grid', section: 'J', page: 2, cols: 9 },
+  { key: "director1.res.houseNo", label: "Director 1 residential: House / building / flat", type: 'grid', section: 'J', page: 2, cols: 17, rows: 3 },
+  { key: "director1.res.street", label: "Director 1 residential: Street name", type: 'grid', section: 'J', page: 2, cols: 17, rows: 2 },
+  { key: "director1.res.city", label: "Director 1 residential: City", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.res.district", label: "Director 1 residential: District", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.res.region", label: "Director 1 residential: Region", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.res.country", label: "Director 1 residential: Country", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occ.digitalAddress", label: "Director 1 occupational: Digital address", type: 'grid', section: 'J', page: 2, cols: 9 },
+  { key: "director1.occ.houseNo", label: "Director 1 occupational: House / building / flat", type: 'grid', section: 'J', page: 2, cols: 17, rows: 2 },
+  { key: "director1.occ.street", label: "Director 1 occupational: Street name", type: 'grid', section: 'J', page: 2, cols: 17, rows: 2 },
+  { key: "director1.occ.city", label: "Director 1 occupational: City", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occ.district", label: "Director 1 occupational: District", type: 'grid', section: 'J', page: 2, cols: 17 },
+  { key: "director1.occ.region", label: "Director 1 occupational: Region", type: 'grid', section: 'J', page: 3, cols: 17 },
+  { key: "director1.occ.country", label: "Director 1 occupational: Country", type: 'grid', section: 'J', page: 3, cols: 17 },
+  { key: "director1.otherDirectorships", label: "Director 1: other directorships", type: 'grid', section: 'J', page: 3, cols: 17, rows: 5 },
+  { key: "director2.decl.insolvent.yes", label: "Director 2: declaration insolvent YES", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.insolvent.no", label: "Director 2: declaration insolvent NO", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.fraud.yes", label: "Director 2: declaration fraud YES", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.fraud.no", label: "Director 2: declaration fraud NO", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.promotion.yes", label: "Director 2: declaration promotion YES", type: 'check', section: 'K', page: 3 },
+  { key: "director2.decl.promotion.no", label: "Director 2: declaration promotion NO", type: 'check', section: 'K', page: 3 },
+  { key: "director2.statDecl", label: "Director 2: statutory declaration attached", type: 'check', section: 'K', page: 3 },
+  { key: "director2.consent", label: "Director 2: consent letter attached", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.mr", label: "Director 2: title MR", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.mrs", label: "Director 2: title MRS", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.miss", label: "Director 2: title MISS", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.ms", label: "Director 2: title MS", type: 'check', section: 'K', page: 3 },
+  { key: "director2.title.dr", label: "Director 2: title DR", type: 'check', section: 'K', page: 3 },
+  { key: "director2.firstName", label: "Director 2: First name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.middleName", label: "Director 2: Middle name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.lastName", label: "Director 2: Last name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.formerName", label: "Director 2: Former name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.gender.male", label: "Director 2: Male", type: 'check', section: 'K', page: 3 },
+  { key: "director2.gender.female", label: "Director 2: Female", type: 'check', section: 'K', page: 3 },
+  { key: "director2.dob", label: "Director 2: Date of birth", type: 'grid', section: 'K', page: 3, cols: 8 },
+  { key: "director2.placeOfBirth", label: "Director 2: Place of birth", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.nationality", label: "Director 2: Nationality", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.occupation", label: "Director 2: Occupation", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.mobile1", label: "Director 2: Mobile 1", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.mobile2", label: "Director 2: Mobile 2", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.fax", label: "Director 2: Fax", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.email", label: "Director 2: Email", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.tin", label: "Director 2: TIN", type: 'grid', section: 'K', page: 3, cols: 13 },
+  { key: "director2.ghanaCard", label: "Director 2: Ghana Card", type: 'grid', section: 'K', page: 3, cols: 11 },
+  { key: "director2.res.digitalAddress", label: "Director 2 residential: Digital address", type: 'grid', section: 'K', page: 3, cols: 9 },
+  { key: "director2.res.houseNo", label: "Director 2 residential: House / building / flat", type: 'grid', section: 'K', page: 3, cols: 17, rows: 2 },
+  { key: "director2.res.street", label: "Director 2 residential: Street name", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.city", label: "Director 2 residential: City", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.district", label: "Director 2 residential: District", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.region", label: "Director 2 residential: Region", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.res.country", label: "Director 2 residential: Country", type: 'grid', section: 'K', page: 3, cols: 17 },
+  { key: "director2.occ.digitalAddress", label: "Director 2 occupational: Digital address", type: 'grid', section: 'K', page: 3, cols: 9 },
+  { key: "director2.occ.houseNo", label: "Director 2 occupational: House / building / flat", type: 'grid', section: 'K', page: 4, cols: 17, rows: 2 },
+  { key: "director2.occ.street", label: "Director 2 occupational: Street name", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.city", label: "Director 2 occupational: City", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.district", label: "Director 2 occupational: District", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.region", label: "Director 2 occupational: Region", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.occ.country", label: "Director 2 occupational: Country", type: 'grid', section: 'K', page: 4, cols: 17 },
+  { key: "director2.otherDirectorships", label: "Director 2: other directorships", type: 'grid', section: 'K', page: 4, cols: 17, rows: 4 },
+  { key: "secretary.qual.0", label: "Secretary qualification: Tertiary level qualification", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.1", label: "Secretary qualification: Company Secretary Trainee", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.2", label: "Secretary qualification: Barrister or Solicitor in the Republic", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.3", label: "Secretary qualification: Institute of Chartered Accountants", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.4", label: "Secretary qualification: Under the supervision of a qualified Company Secretary", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.5", label: "Secretary qualification: Institute of Chartered Secretaries and Administrators", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.qual.6", label: "Secretary qualification: Academic qualification / professional body member", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.consent", label: "Secretary: consent letter attached", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.mr", label: "Secretary: title MR", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.mrs", label: "Secretary: title MRS", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.miss", label: "Secretary: title MISS", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.ms", label: "Secretary: title MS", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.title.dr", label: "Secretary: title DR", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.firstName", label: "Secretary: First name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.middleName", label: "Secretary: Middle name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.lastName", label: "Secretary: Last name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.formerName", label: "Secretary: Former name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.tin", label: "Secretary: TIN", type: 'grid', section: 'L', page: 4, cols: 13 },
+  { key: "secretary.ghanaCard", label: "Secretary: Ghana Card", type: 'grid', section: 'L', page: 4, cols: 11 },
+  { key: "secretary.gender.male", label: "Secretary: Male", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.gender.female", label: "Secretary: Female", type: 'check', section: 'L', page: 4 },
+  { key: "secretary.dob", label: "Secretary: Date of birth", type: 'grid', section: 'L', page: 4, cols: 8 },
+  { key: "secretary.placeOfBirth", label: "Secretary: Place of birth", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.nationality", label: "Secretary: Nationality", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.occupation", label: "Secretary: Occupation", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.mobile1", label: "Secretary: Mobile 1", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.mobile2", label: "Secretary: Mobile 2", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.fax", label: "Secretary: Fax", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.email", label: "Secretary: Email", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.digitalAddress", label: "Secretary residential: Digital address", type: 'grid', section: 'L', page: 4, cols: 9 },
+  { key: "secretary.res.houseNo", label: "Secretary residential: House / building / flat", type: 'grid', section: 'L', page: 4, cols: 17, rows: 2 },
+  { key: "secretary.res.street", label: "Secretary residential: Street name", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.city", label: "Secretary residential: City", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.district", label: "Secretary residential: District", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.region", label: "Secretary residential: Region", type: 'grid', section: 'L', page: 4, cols: 17 },
+  { key: "secretary.res.country", label: "Secretary residential: Country", type: 'grid', section: 'L', page: 5, cols: 17 },
+  { key: "secretary.email2", label: "Secretary: Email (repeat)", type: 'grid', section: 'L', page: 5, cols: 17 },
+  { key: "attest.stamp.director.tin", label: "Attested (stamp): Director: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.stamp.director.ghanaCard", label: "Attested (stamp): Director: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.stamp.director.name", label: "Attested (stamp): Director: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.stamp.secretary.tin", label: "Attested (stamp): Secretary: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.stamp.secretary.ghanaCard", label: "Attested (stamp): Secretary: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.stamp.secretary.name", label: "Attested (stamp): Secretary: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.alt.director1.tin", label: "Attested (alternative): Director 1: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.alt.director1.ghanaCard", label: "Attested (alternative): Director 1: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.alt.director1.name", label: "Attested (alternative): Director 1: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.alt.director2.tin", label: "Attested (alternative): Director 2: TIN", type: 'grid', section: 'M', page: 5, cols: 13 },
+  { key: "attest.alt.director2.ghanaCard", label: "Attested (alternative): Director 2: Ghana Card", type: 'grid', section: 'M', page: 5, cols: 11 },
+  { key: "attest.alt.director2.name", label: "Attested (alternative): Director 2: Name", type: 'grid', section: 'M', page: 5, cols: 17, rows: 2 },
+  { key: "attest.alt.secretary.tin", label: "Attested (alternative): Secretary: TIN", type: 'grid', section: 'M', page: 6, cols: 13 },
+  { key: "attest.alt.secretary.ghanaCard", label: "Attested (alternative): Secretary: Ghana Card", type: 'grid', section: 'M', page: 6, cols: 11 },
+  { key: "attest.alt.secretary.name", label: "Attested (alternative): Secretary: Name", type: 'grid', section: 'M', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.tin", label: "Auditor: TIN", type: 'grid', section: 'N', page: 6, cols: 13 },
+  { key: "auditor.ghanaCard", label: "Auditor: Ghana Card (10 boxes)", type: 'grid', section: 'N', page: 6, cols: 10 },
+  { key: "auditor.firmName", label: "Auditor: firm name", type: 'grid', section: 'N', page: 6, cols: 17, rows: 6 },
+  { key: "auditor.digitalAddress", label: "Auditor: Digital address", type: 'grid', section: 'N', page: 6, cols: 9 },
+  { key: "auditor.poBox", label: "Auditor: P.O. Box", type: 'grid', section: 'N', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.pmbDtd", label: "Auditor: PMB / DTD", type: 'grid', section: 'N', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.houseNo", label: "Auditor: House / building / flat", type: 'grid', section: 'N', page: 6, cols: 17, rows: 3 },
+  { key: "auditor.street", label: "Auditor: Street name", type: 'grid', section: 'N', page: 6, cols: 17, rows: 2 },
+  { key: "auditor.city", label: "Auditor: city", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.district", label: "Auditor: district", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.region", label: "Auditor: region", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.mobile", label: "Auditor: mobile", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.officePhone", label: "Auditor: officePhone", type: 'grid', section: 'N', page: 6, cols: 17 },
+  { key: "auditor.consent", label: "Auditor: consent letter attached", type: 'check', section: 'N', page: 6 },
+  { key: "shares.authorised", label: "Authorised shares (total)", type: 'grid', section: 'O', page: 6, cols: 17 },
+  { key: "shares.statedCapital", label: "Stated capital (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.authorisedEquity", label: "Authorised: equity shares", type: 'grid', section: 'O', page: 6, cols: 17 },
+  { key: "shares.authorisedPref", label: "Authorised: preference shares", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.issuedEquity", label: "Issued: equity shares", type: 'grid', section: 'O', page: 6, cols: 17 },
+  { key: "shares.issuedPref", label: "Issued: preference shares", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.cashEquity", label: "Paid in cash: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.cashPref", label: "Paid in cash: preference (GHC)", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.otherEquity", label: "Paid otherwise: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.otherPref", label: "Paid otherwise: preference (GHC)", type: 'grid', section: 'O', page: 6, cols: 13 },
+  { key: "shares.unpaidEquity", label: "Unpaid: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.dueEquity", label: "Due: equity (GHC)", type: 'grid', section: 'O', page: 6, cols: 15 },
+  { key: "shares.unpaidPref", label: "Unpaid: preference (GHC)", type: 'grid', section: 'O', page: 7, cols: 15 },
+  { key: "shares.duePref", label: "Due: preference (GHC)", type: 'grid', section: 'O', page: 7, cols: 15 },
+  { key: "subscriber1.title.mr", label: "Subscriber 1: title MR", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.mrs", label: "Subscriber 1: title MRS", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.miss", label: "Subscriber 1: title MISS", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.ms", label: "Subscriber 1: title MS", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.title.dr", label: "Subscriber 1: title DR", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.firstName", label: "Subscriber 1: First name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.middleName", label: "Subscriber 1: Middle name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.lastName", label: "Subscriber 1: Last name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.formerName", label: "Subscriber 1: Former name", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.tin", label: "Subscriber 1: TIN", type: 'grid', section: 'P', page: 7, cols: 13 },
+  { key: "subscriber1.ghanaCard", label: "Subscriber 1: Ghana Card", type: 'grid', section: 'P', page: 7, cols: 11 },
+  { key: "subscriber1.gender.male", label: "Subscriber 1: Male", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.gender.female", label: "Subscriber 1: Female", type: 'check', section: 'P', page: 7 },
+  { key: "subscriber1.dob", label: "Subscriber 1: Date of birth", type: 'grid', section: 'P', page: 7, cols: 8 },
+  { key: "subscriber1.placeOfBirth", label: "Subscriber 1: Place of birth", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.nationality", label: "Subscriber 1: Nationality", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.occupation", label: "Subscriber 1: Occupation", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.digitalAddress", label: "Subscriber 1: Digital address", type: 'grid', section: 'P', page: 7, cols: 10 },
+  { key: "subscriber1.address", label: "Subscriber 1: Address", type: 'grid', section: 'P', page: 7, cols: 17, rows: 3 },
+  { key: "subscriber1.shares", label: "Subscriber 1: Shares to be taken", type: 'grid', section: 'P', page: 7, cols: 17 },
+  { key: "subscriber1.cash", label: "Subscriber 1: Consideration payable in cash (GHC)", type: 'grid', section: 'P', page: 7, cols: 14 },
+  { key: "subscriber2.title.mr", label: "Subscriber 2: title MR", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.mrs", label: "Subscriber 2: title MRS", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.miss", label: "Subscriber 2: title MISS", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.ms", label: "Subscriber 2: title MS", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.title.dr", label: "Subscriber 2: title DR", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.firstName", label: "Subscriber 2: First name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.middleName", label: "Subscriber 2: Middle name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.lastName", label: "Subscriber 2: Last name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.formerName", label: "Subscriber 2: Former name", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.tin", label: "Subscriber 2: TIN", type: 'grid', section: 'Q', page: 7, cols: 13 },
+  { key: "subscriber2.ghanaCard", label: "Subscriber 2: Ghana Card", type: 'grid', section: 'Q', page: 7, cols: 11 },
+  { key: "subscriber2.gender.male", label: "Subscriber 2: Male", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.gender.female", label: "Subscriber 2: Female", type: 'check', section: 'Q', page: 7 },
+  { key: "subscriber2.dob", label: "Subscriber 2: Date of birth", type: 'grid', section: 'Q', page: 7, cols: 8 },
+  { key: "subscriber2.placeOfBirth", label: "Subscriber 2: Place of birth", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.nationality", label: "Subscriber 2: Nationality", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.occupation", label: "Subscriber 2: Occupation", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.digitalAddress", label: "Subscriber 2: Digital address", type: 'grid', section: 'Q', page: 7, cols: 10 },
+  { key: "subscriber2.address", label: "Subscriber 2: Address", type: 'grid', section: 'Q', page: 7, cols: 17, rows: 2 },
+  { key: "subscriber2.shares", label: "Subscriber 2: Shares to be taken", type: 'grid', section: 'Q', page: 7, cols: 17 },
+  { key: "subscriber2.cash", label: "Subscriber 2: Consideration payable in cash (GHC)", type: 'grid', section: 'Q', page: 7, cols: 14 },
+  { key: "msme.revenue", label: "MSME: revenue envisaged", type: 'grid', section: 'W', page: 11, cols: 17 },
+  { key: "msme.employees", label: "MSME: employees envisaged", type: 'grid', section: 'W', page: 11, cols: 17 },
+  { key: "bop.now", label: "BOP: apply now", type: 'check', section: 'X', page: 11 },
+  { key: "bop.later", label: "BOP: apply later", type: 'check', section: 'X', page: 11 },
+  { key: "bop.have", label: "BOP: already have", type: 'check', section: 'X', page: 11 },
+  { key: "bop.reference", label: "BOP: reference no.", type: 'grid', section: 'X', page: 11, cols: 17 },
+  { key: "director1.signature", label: "Director 1: signature", type: 'signature', section: 'J', page: 3 },
+  { key: "director2.signature", label: "Director 2: signature", type: 'signature', section: 'K', page: 4 },
+  { key: "secretary.signature", label: "Secretary: signature", type: 'signature', section: 'L', page: 5 },
+  { key: "attest.stamp.director.signature", label: "Attested (stamp): Director signature", type: 'signature', section: 'M', page: 5 },
+  { key: "attest.stamp.secretary.signature", label: "Attested (stamp): Secretary signature", type: 'signature', section: 'M', page: 5 },
+  { key: "attest.alt.director1.signature", label: "Attested (alternative): Director 1 signature", type: 'signature', section: 'M', page: 5 },
+  { key: "attest.alt.director2.signature", label: "Attested (alternative): Director 2 signature", type: 'signature', section: 'M', page: 5 },
+  { key: "attest.alt.secretary.signature", label: "Attested (alternative): Secretary signature", type: 'signature', section: 'M', page: 6 },
+  { key: "subscriber1.signature", label: "Subscriber 1: signature", type: 'signature', section: 'P', page: 7 },
+  { key: "subscriber2.signature", label: "Subscriber 2: signature", type: 'signature', section: 'Q', page: 7 },
+];
+
+export const SECRETARY_QUALIFICATIONS = ["Tertiary level qualification", "Company Secretary Trainee", "Barrister or Solicitor in the Republic", "Institute of Chartered Accountants", "Under the supervision of a qualified Company Secretary", "Institute of Chartered Secretaries and Administrators", "Academic qualification / professional body member"] as const;
+
+=== FILE: src/forms/formA/index.ts ===
+import { sampleSoleClient } from '../sample';
+import { formUrl, type FormDef } from '../types';
+import { FORM_A_KEYS } from './keys';
+import { buildFormAValues } from './values';
+
+export const formA: FormDef = {
+  id: 'form-a',
+  title: 'Form A: Business name (sole proprietorship)',
+  kind: 'sole',
+  pdfUrl: formUrl('form-a.pdf'),
+  mappingUrl: formUrl('form-a.mapping.json'),
+  keys: FORM_A_KEYS,
+  buildValues: buildFormAValues,
+  signers: (doc) => ({ 'proprietor.signature': (doc.registration as { proprietorId?: string }).proprietorId }),
+  sampleClient: sampleSoleClient,
+};
+
+=== FILE: src/forms/formA/keys.ts ===
+import { SECTORS } from '../../schema/business';
+import type { KeyDef } from '../types';
+
+const grid = (key: string, label: string, section: string, page: number, cols: number, rows = 1): KeyDef => ({
+  key, label, type: 'grid', section, page, cols, rows,
+});
+const check = (key: string, label: string, section: string, page: number): KeyDef => ({
+  key, label, type: 'check', section, page,
+});
+
+/** Standard physical-address rows (17 boxes wide). */
+const address = (prefix: string, section: string, page: number, label: string, houseRows = 2, streetRows = 1): KeyDef[] => [
+  grid(`${prefix}.digitalAddress`, `${label}: Digital address`, section, page, 17),
+  grid(`${prefix}.houseNo`, `${label}: House / building / flat`, section, page, 17, houseRows),
+  grid(`${prefix}.street`, `${label}: Street name`, section, page, 17, streetRows),
+  grid(`${prefix}.city`, `${label}: City`, section, page, 17),
+  grid(`${prefix}.district`, `${label}: District`, section, page, 17),
+  grid(`${prefix}.region`, `${label}: Region`, section, page, 17),
+];
+
+/** Every value Form A (sole proprietorship) can take. Positions come from the mapping, not from here. */
+export const FORM_A_KEYS: KeyDef[] = [
+  grid('business.name', 'Business name', 'A', 0, 19, 11),
+  { key: 'proprietor.signature', label: 'Proprietor: signature image', type: 'signature', section: 'M', page: 2 },
+
+  ...SECTORS.map((s) => check(`sector.${s}`, `Sector: ${s}`, 'B', 0)),
+  { key: 'sector.otherText', label: 'Sector: "Others" description', type: 'paragraph', section: 'B', page: 0, lines: 3 },
+
+  grid('isic.1', 'ISIC code 1', 'C', 0, 19),
+  grid('isic.2', 'ISIC code 2', 'C', 0, 19),
+  grid('isic.3', 'ISIC code 3', 'C', 0, 19),
+  { key: 'business.activityDescription', label: 'Business activities (if no ISIC code)', type: 'paragraph', section: 'C', page: 0, lines: 7 },
+  grid('commencement.date', 'Date of commencement (DDMMYYYY)', 'C', 0, 8),
+
+  grid('office.digitalAddress', 'Registered office: Digital address', 'D', 0, 17),
+  grid('office.houseNo', 'Registered office: House / building / flat', 'D', 0, 17, 2),
+  grid('office.street', 'Registered office: Street name', 'D', 0, 17),
+  grid('office.city', 'Registered office: City', 'D', 0, 17),
+  grid('office.district', 'Registered office: District', 'D', 1, 17),
+  grid('office.region', 'Registered office: Region', 'D', 1, 17),
+  check('premises.rented', 'Premises: Rented', 'D', 1),
+  check('premises.ownerOccupied', 'Premises: Owner occupied', 'D', 1),
+  check('premises.freeUse', 'Premises: Free use', 'D', 1),
+  check('premises.partRented.yes', 'Owner occupied, part rented: Yes', 'D', 1),
+  check('premises.partRented.no', 'Owner occupied, part rented: No', 'D', 1),
+  grid('landlord.name', 'Landlord name', 'D', 1, 17, 2),
+
+  check('principal.same', 'Principal place is the same as registered office (tick Yes)', 'E', 1),
+  ...address('principal', 'E', 1, 'Principal place', 2, 2),
+
+  grid('postal.careOf', 'Postal: C/O', 'G', 1, 17, 3),
+  check('postal.type.poBox', 'Postal: P O Box', 'G', 1),
+  check('postal.type.pmb', 'Postal: PMB', 'G', 1),
+  check('postal.type.dtd', 'Postal: DTD', 'G', 1),
+  grid('postal.number', 'Postal: Number', 'G', 1, 17),
+  grid('postal.town', 'Postal: Town', 'G', 1, 17),
+  grid('postal.region', 'Postal: Region', 'G', 1, 17),
+
+  grid('contact.phone1', 'Contact: Phone no 1', 'H', 1, 17),
+  grid('contact.phone2', 'Contact: Phone no 2', 'H', 1, 17),
+  grid('contact.mobile1', 'Contact: Mobile no 1', 'H', 1, 17),
+  grid('contact.mobile2', 'Contact: Mobile no 2', 'H', 1, 17),
+  grid('contact.fax', 'Contact: Fax', 'H', 1, 17),
+  grid('contact.email', 'Contact: Email', 'H', 1, 17),
+  grid('contact.website', 'Contact: Website', 'H', 1, 17),
+
+  check('proprietor.title.mr', 'Proprietor title: Mr', 'I', 1),
+  check('proprietor.title.mrs', 'Proprietor title: Mrs', 'I', 1),
+  check('proprietor.title.miss', 'Proprietor title: Miss', 'I', 1),
+  check('proprietor.title.ms', 'Proprietor title: Ms', 'I', 1),
+  check('proprietor.title.dr', 'Proprietor title: Dr', 'I', 1),
+  grid('proprietor.firstName', 'Proprietor: First name', 'I', 1, 17),
+  grid('proprietor.middleName', 'Proprietor: Middle name', 'I', 1, 17),
+  grid('proprietor.lastName', 'Proprietor: Last name', 'I', 1, 17),
+  grid('proprietor.formerName', 'Proprietor: Any former name', 'I', 1, 17),
+  check('proprietor.gender.male', 'Proprietor gender: Male', 'I', 1),
+  check('proprietor.gender.female', 'Proprietor gender: Female', 'I', 1),
+  grid('proprietor.dob', 'Proprietor: Date of birth (DDMMYYYY)', 'I', 1, 8),
+  grid('proprietor.nationality', 'Proprietor: Nationality', 'I', 2, 17),
+  grid('proprietor.occupation', 'Proprietor: Occupation', 'I', 2, 17),
+  grid('proprietor.mobile1', 'Proprietor: Mobile no 1', 'I', 2, 17),
+  grid('proprietor.mobile2', 'Proprietor: Mobile no 2', 'I', 2, 17),
+  grid('proprietor.fax', 'Proprietor: Fax', 'I', 2, 17),
+  grid('proprietor.email', 'Proprietor: Email', 'I', 2, 17),
+  grid('proprietor.tin', 'Proprietor: TIN', 'I', 2, 11),
+  grid('proprietor.ghanaCard', 'Proprietor: Ghana Card (after "GHA -")', 'I', 2, 11),
+
+  ...address('residential', 'J', 2, 'Residential', 2, 1),
+  grid('residential.country', 'Residential: Country', 'J', 2, 17),
+
+  grid('msme.revenue', 'Revenue envisaged', 'K', 2, 17),
+  grid('msme.employees', 'No. of employees envisaged', 'K', 2, 17),
+
+  check('bop.now', 'BOP: Apply now', 'L', 2),
+  check('bop.later', 'BOP: Apply later', 'L', 2),
+  check('bop.have', 'BOP: Already have', 'L', 2),
+  grid('bop.reference', 'BOP reference no.', 'L', 2, 17),
+
+  { key: 'declaration.name', label: 'Declaration: full name of applicant', type: 'text', section: 'M', page: 2 },
+];
+
+=== FILE: src/forms/types.ts ===
+import type { ClientDoc } from '../domain/client';
+import type { FormValues } from '../engine/fillPdf';
+import type { FieldType } from '../engine/mapping';
+import type { RegistrationKind } from '../schema/registration';
+
+/** One thing a form can receive: its key, what it is, and a hint of the box layout to snap to. */
+export interface KeyDef {
+  key: string;
+  label: string;
+  type: FieldType;
+  /** Section letter/name on the form, used to group the list. */
+  section: string;
+  /** Zero-based page where this normally lives (the calibration tool jumps there). */
+  page: number;
+  /** Boxes per row / number of rows, for grids. */
+  cols?: number;
+  rows?: number;
+  /** Number of ruled lines, for paragraphs. */
+  lines?: number;
+}
+
+export interface FormDef {
+  id: string;
+  title: string;
+  kind: RegistrationKind;
+  /** Blank ORC PDF (put it in public/forms). */
+  pdfUrl: string;
+  /** Mapping shipped with the app; a calibration saved in the browser takes precedence. */
+  mappingUrl: string;
+  keys: KeyDef[];
+  /** Everything this form needs from a client record, as BLOCK-CAPITAL text and booleans. */
+  buildValues: (doc: ClientDoc) => FormValues;
+  /** Which person signs where: signature field key -> person id (undefined when the role is not filled yet). */
+  signers: (doc: ClientDoc) => Record<string, string | undefined>;
+  /** A fully filled example client, for previews and tests. */
+  sampleClient: () => ClientDoc;
+}
+
+const base = import.meta.env.BASE_URL;
+export const formUrl = (file: string) => `${base}forms/${file}`;
+
+=== FILE: public/forms/form-3.mapping.json ===
+{
+ "form": "form-3",
+ "version": 1,
+ "fields": [
+  {"type":"check","key":"constitution.registered","page":0,"x":240.35,"y":142.4,"w":18.48,"h":14.52},
+  {"type":"check","key":"constitution.standard","page":0,"x":406.69,"y":142.4,"w":18.48,"h":14.52},
+  {"type":"grid","key":"company.name","page":0,"cols":19,"rows":8,"x":110.94,"cellW":18.48,"y":185.96,"cellH":14.52},
+  {"type":"check","key":"ending.ltd","page":0,"x":147.92,"y":302.15,"w":18.48,"h":14.52},
+  {"type":"check","key":"ending.limitedCompany","page":0,"x":277.31,"y":302.15,"w":18.48,"h":14.52},
+  {"type":"grid","key":"presentedBy.name","page":0,"cols":19,"rows":2,"x":110.94,"cellW":18.48,"y":316.67,"cellH":14.52},
+  {"type":"grid","key":"presentedBy.tin","page":0,"cols":13,"x":258.83,"cellW":18.48,"y":345.71,"cellH":14.52},
+  {"type":"check","key":"sector.Legal","page":0,"x":92.46,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Utilities","page":0,"x":92.46,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Tourism","page":0,"x":92.46,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Insurance","page":0,"x":92.46,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Agriculture","page":0,"x":92.46,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Oil and Gas","page":0,"x":92.46,"y":447.37,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Construction","page":0,"x":92.46,"y":461.89,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Telecom/ICT","page":0,"x":92.46,"y":476.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":184.88,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Education","page":0,"x":184.88,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Quarry / Mining","page":0,"x":184.88,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Entertainment","page":0,"x":184.88,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Food Industry","page":0,"x":184.88,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Manufacturing","page":0,"x":184.88,"y":447.37,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Pharmaceutical","page":0,"x":184.88,"y":461.89,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Security","page":0,"x":184.88,"y":476.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Media","page":0,"x":295.79,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Shipping & Port","page":0,"x":295.79,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Hospitality","page":0,"x":295.79,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Health Care","page":0,"x":295.79,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Securities/Brokers","page":0,"x":295.79,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Commerce/ Trading","page":0,"x":295.79,"y":447.37,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Banking and Finance","page":0,"x":295.79,"y":461.89,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Sanitation","page":0,"x":295.79,"y":476.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Transport/Aerospace","page":0,"x":443.68,"y":374.75,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":443.68,"y":389.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Fashion/Beautification","page":0,"x":443.68,"y":403.79,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Refinery of Minerals","page":0,"x":443.68,"y":418.33,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Others","page":0,"x":443.68,"y":432.85,"w":18.48,"h":14.52},
+  {"type":"paragraph","key":"sector.otherText","page":0,"x":316.0,"y":447.37,"w":144.0,"lineH":14.52,"lines":3},
+  {"type":"grid","key":"isic.1","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":534.49,"cellH":14.52},
+  {"type":"grid","key":"isic.2","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":549.01,"cellH":14.55},
+  {"type":"grid","key":"isic.3","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":563.56,"cellH":14.52},
+  {"type":"grid","key":"isic.4","page":0,"cols":19,"x":110.94,"cellW":18.48,"y":578.08,"cellH":14.52},
+  {"type":"paragraph","key":"business.activityDescription","page":0,"x":18.6,"y":607.12,"w":443.6,"lineH":14.52,"lines":3},
+  {"type":"paragraph","key":"business.objects","page":0,"x":18.6,"y":665.2,"w":443.6,"lineH":14.52,"lines":6},
+  {"type":"grid","key":"office.digitalAddress","page":1,"cols":10,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"office.houseNo","page":1,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"grid","key":"office.street","page":1,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":90.06,"cellH":14.52},
+  {"type":"grid","key":"office.city","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":119.1,"cellH":14.52},
+  {"type":"grid","key":"office.district","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"grid","key":"office.region","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":148.16,"cellH":14.52},
+  {"type":"check","key":"principal.same","page":1,"x":258.83,"y":191.72,"w":18.48,"h":14.52},
+  {"type":"grid","key":"principal.digitalAddress","page":1,"cols":10,"x":147.92,"cellW":18.48,"y":206.24,"cellH":14.52},
+  {"type":"grid","key":"principal.houseNo","page":1,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":220.76,"cellH":14.52},
+  {"type":"grid","key":"principal.street","page":1,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":264.32,"cellH":14.54},
+  {"type":"grid","key":"principal.city","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":293.39,"cellH":14.52},
+  {"type":"grid","key":"principal.district","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":307.91,"cellH":14.52},
+  {"type":"grid","key":"principal.region","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":322.43,"cellH":14.52},
+  {"type":"grid","key":"postal.careOf","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"check","key":"postal.type.poBox","page":1,"x":203.36,"y":627.4,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.pmb","page":1,"x":277.31,"y":627.4,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.dtd","page":1,"x":332.77,"y":627.4,"w":18.48,"h":14.52},
+  {"type":"grid","key":"postal.number","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"postal.town","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"postal.region","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.52},
+  {"type":"grid","key":"contact.phone1","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"contact.phone2","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":714.54,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile1","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile2","page":1,"cols":17,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"contact.fax","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"contact.email","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"contact.website","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"check","key":"director1.decl.insolvent.yes","page":2,"x":203.36,"y":133.62,"w":18.48,"h":14.54},
+  {"type":"check","key":"director1.decl.insolvent.no","page":2,"x":277.31,"y":133.62,"w":18.48,"h":14.54},
+  {"type":"check","key":"director1.decl.fraud.yes","page":2,"x":203.36,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.decl.fraud.no","page":2,"x":277.31,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.decl.promotion.yes","page":2,"x":203.36,"y":206.24,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.decl.promotion.no","page":2,"x":277.31,"y":206.24,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.statDecl","page":2,"x":203.36,"y":220.76,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.consent","page":2,"x":369.73,"y":220.76,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.mr","page":2,"x":184.88,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.mrs","page":2,"x":258.83,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.miss","page":2,"x":332.77,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.ms","page":2,"x":388.21,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.title.dr","page":2,"x":443.68,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director1.firstName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":249.8,"cellH":14.52},
+  {"type":"grid","key":"director1.middleName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":264.32,"cellH":14.55},
+  {"type":"grid","key":"director1.lastName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":278.87,"cellH":14.52},
+  {"type":"grid","key":"director1.formerName","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":293.39,"cellH":14.52},
+  {"type":"check","key":"director1.gender.male","page":2,"x":184.88,"y":307.91,"w":18.48,"h":14.52},
+  {"type":"check","key":"director1.gender.female","page":2,"x":258.83,"y":307.91,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director1.dob","page":2,"cols":8,"x":147.92,"cellW":18.48,"y":322.43,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"director1.placeOfBirth","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":336.95,"cellH":14.52},
+  {"type":"grid","key":"director1.nationality","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":351.47,"cellH":14.52},
+  {"type":"grid","key":"director1.occupation","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"director1.mobile1","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"director1.mobile2","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":395.03,"cellH":14.52},
+  {"type":"grid","key":"director1.fax","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"grid","key":"director1.email","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":424.09,"cellH":14.52},
+  {"type":"grid","key":"director1.tin","page":2,"cols":13,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"director1.ghanaCard","page":2,"cols":11,"x":258.83,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"director1.res.digitalAddress","page":2,"cols":9,"x":147.92,"cellW":18.48,"y":496.69,"cellH":14.52},
+  {"type":"grid","key":"director1.res.houseNo","page":2,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.53},
+  {"type":"grid","key":"director1.res.street","page":2,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"director1.res.city","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":583.84,"cellH":14.52},
+  {"type":"grid","key":"director1.res.district","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"director1.res.region","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"director1.res.country","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":627.4,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.digitalAddress","page":2,"cols":9,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.houseNo","page":2,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.53},
+  {"type":"grid","key":"director1.occ.street","page":2,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.city","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.district","page":2,"cols":17,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.region","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"director1.occ.country","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"director1.otherDirectorships","page":3,"cols":17,"rows":5,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"check","key":"director2.decl.insolvent.yes","page":3,"x":203.36,"y":249.8,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.insolvent.no","page":3,"x":277.31,"y":249.8,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.fraud.yes","page":3,"x":203.36,"y":278.87,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.fraud.no","page":3,"x":277.31,"y":278.87,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.promotion.yes","page":3,"x":203.36,"y":322.43,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.decl.promotion.no","page":3,"x":277.31,"y":322.43,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.statDecl","page":3,"x":203.36,"y":336.95,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.consent","page":3,"x":369.73,"y":336.95,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.mr","page":3,"x":184.88,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.mrs","page":3,"x":258.83,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.miss","page":3,"x":332.77,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.ms","page":3,"x":388.21,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.title.dr","page":3,"x":443.68,"y":351.47,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director2.firstName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"director2.middleName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"director2.lastName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":395.03,"cellH":14.52},
+  {"type":"grid","key":"director2.formerName","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"check","key":"director2.gender.male","page":3,"x":184.88,"y":424.09,"w":18.48,"h":14.52},
+  {"type":"check","key":"director2.gender.female","page":3,"x":258.83,"y":424.09,"w":18.48,"h":14.52},
+  {"type":"grid","key":"director2.dob","page":3,"cols":8,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"director2.placeOfBirth","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"director2.nationality","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"grid","key":"director2.occupation","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":482.17,"cellH":14.52},
+  {"type":"grid","key":"director2.mobile1","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":496.69,"cellH":14.52},
+  {"type":"grid","key":"director2.mobile2","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52},
+  {"type":"grid","key":"director2.fax","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"director2.email","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"grid","key":"director2.tin","page":3,"cols":13,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"director2.ghanaCard","page":3,"cols":11,"x":258.83,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"director2.res.digitalAddress","page":3,"cols":9,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"director2.res.houseNo","page":3,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":627.4,"cellH":14.52},
+  {"type":"grid","key":"director2.res.street","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"director2.res.city","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.52},
+  {"type":"grid","key":"director2.res.district","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":685.48,"cellH":14.54},
+  {"type":"grid","key":"director2.res.region","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"director2.res.country","page":3,"cols":17,"x":147.92,"cellW":18.48,"y":714.54,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.digitalAddress","page":3,"cols":9,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.houseNo","page":4,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.street","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.city","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":61.02,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.district","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":75.54,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.region","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":90.06,"cellH":14.52},
+  {"type":"grid","key":"director2.occ.country","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":104.58,"cellH":14.52},
+  {"type":"grid","key":"director2.otherDirectorships","page":4,"cols":17,"rows":4,"x":147.92,"cellW":18.48,"y":119.1,"cellH":14.53},
+  {"type":"check","key":"secretary.qual.0","page":4,"x":388.21,"y":249.8,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.1","page":4,"x":388.21,"y":264.32,"w":18.48,"h":14.55},
+  {"type":"check","key":"secretary.qual.2","page":4,"x":388.21,"y":278.87,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.3","page":4,"x":388.21,"y":293.39,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.4","page":4,"x":388.21,"y":307.91,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.5","page":4,"x":388.21,"y":322.43,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.qual.6","page":4,"x":388.21,"y":336.95,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.consent","page":4,"x":147.92,"y":365.99,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.mr","page":4,"x":184.88,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.mrs","page":4,"x":258.83,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.miss","page":4,"x":332.77,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.ms","page":4,"x":388.21,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.title.dr","page":4,"x":443.68,"y":380.51,"w":18.48,"h":14.52},
+  {"type":"grid","key":"secretary.firstName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":395.03,"cellH":14.52},
+  {"type":"grid","key":"secretary.middleName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"grid","key":"secretary.lastName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":424.09,"cellH":14.52},
+  {"type":"grid","key":"secretary.formerName","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"secretary.tin","page":4,"cols":13,"x":147.92,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"secretary.ghanaCard","page":4,"cols":11,"x":258.83,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"check","key":"secretary.gender.male","page":4,"x":184.88,"y":496.69,"w":18.48,"h":14.52},
+  {"type":"check","key":"secretary.gender.female","page":4,"x":258.83,"y":496.69,"w":18.48,"h":14.52},
+  {"type":"grid","key":"secretary.dob","page":4,"cols":8,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"secretary.placeOfBirth","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"secretary.nationality","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"grid","key":"secretary.occupation","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"secretary.mobile1","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"secretary.mobile2","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":583.84,"cellH":14.52},
+  {"type":"grid","key":"secretary.fax","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"secretary.email","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.digitalAddress","page":4,"cols":9,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.houseNo","page":4,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.53},
+  {"type":"grid","key":"secretary.res.street","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.city","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":714.54,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.district","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.region","page":4,"cols":17,"x":147.92,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"secretary.res.country","page":5,"cols":17,"x":147.92,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"secretary.email2","page":5,"cols":17,"x":147.92,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.director.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":351.47,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.director.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.director.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.secretary.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.secretary.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"attest.stamp.secretary.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director1.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"grid","key":"attest.alt.director1.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director1.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director2.tin","page":5,"cols":13,"x":184.88,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director2.ghanaCard","page":5,"cols":11,"x":258.83,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.director2.name","page":5,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":670.96,"cellH":14.53},
+  {"type":"grid","key":"attest.alt.secretary.tin","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.secretary.ghanaCard","page":6,"cols":11,"x":258.83,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"grid","key":"attest.alt.secretary.name","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":46.5,"cellH":14.52},
+  {"type":"grid","key":"auditor.tin","page":6,"cols":13,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"grid","key":"auditor.ghanaCard","page":6,"cols":10,"x":277.31,"cellW":18.48,"y":148.16,"cellH":14.52},
+  {"type":"grid","key":"auditor.firmName","page":6,"cols":17,"rows":6,"x":147.92,"cellW":18.48,"y":162.68,"cellH":14.52},
+  {"type":"grid","key":"auditor.digitalAddress","page":6,"cols":9,"x":147.92,"cellW":18.48,"y":249.8,"cellH":14.52},
+  {"type":"grid","key":"auditor.poBox","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":278.87,"cellH":14.52},
+  {"type":"grid","key":"auditor.pmbDtd","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":307.91,"cellH":14.52},
+  {"type":"grid","key":"auditor.houseNo","page":6,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":336.95,"cellH":14.52},
+  {"type":"grid","key":"auditor.street","page":6,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"grid","key":"auditor.city","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":409.55,"cellH":14.54},
+  {"type":"grid","key":"auditor.district","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":424.09,"cellH":14.52},
+  {"type":"grid","key":"auditor.region","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":438.61,"cellH":14.52},
+  {"type":"grid","key":"auditor.mobile","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":453.13,"cellH":14.52},
+  {"type":"grid","key":"auditor.officePhone","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"check","key":"auditor.consent","page":6,"x":147.92,"y":482.17,"w":18.48,"h":14.52},
+  {"type":"grid","key":"shares.authorised","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52},
+  {"type":"grid","key":"shares.statedCapital","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"shares.authorisedEquity","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":554.8,"cellH":14.52},
+  {"type":"grid","key":"shares.authorisedPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":569.32,"cellH":14.52},
+  {"type":"grid","key":"shares.issuedEquity","page":6,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"shares.issuedPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"shares.cashEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"shares.cashPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"shares.otherEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":685.48,"cellH":14.54},
+  {"type":"grid","key":"shares.otherPref","page":6,"cols":13,"x":184.88,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"shares.unpaidEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":729.06,"cellH":14.52},
+  {"type":"grid","key":"shares.dueEquity","page":6,"cols":15,"x":184.88,"cellW":18.48,"y":743.58,"cellH":14.52},
+  {"type":"grid","key":"shares.unpaidPref","page":7,"cols":15,"x":184.88,"cellW":18.48,"y":17.46,"cellH":14.52},
+  {"type":"grid","key":"shares.duePref","page":7,"cols":15,"x":184.88,"cellW":18.48,"y":31.98,"cellH":14.52},
+  {"type":"check","key":"subscriber1.title.mr","page":7,"x":184.88,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.mrs","page":7,"x":240.35,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.miss","page":7,"x":295.79,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.ms","page":7,"x":351.25,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.title.dr","page":7,"x":406.69,"y":119.1,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber1.firstName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"grid","key":"subscriber1.middleName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":148.16,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.lastName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":162.68,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.formerName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":177.2,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.tin","page":7,"cols":13,"x":147.92,"cellW":18.48,"y":191.72,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.ghanaCard","page":7,"cols":11,"x":258.83,"cellW":18.48,"y":206.24,"cellH":14.52},
+  {"type":"check","key":"subscriber1.gender.male","page":7,"x":184.88,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber1.gender.female","page":7,"x":258.83,"y":235.28,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber1.dob","page":7,"cols":8,"x":147.92,"cellW":18.48,"y":249.8,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"subscriber1.placeOfBirth","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":264.32,"cellH":14.55},
+  {"type":"grid","key":"subscriber1.nationality","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":278.87,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.occupation","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":293.39,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.digitalAddress","page":7,"cols":10,"x":147.92,"cellW":18.48,"y":307.91,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.address","page":7,"cols":17,"rows":3,"x":147.92,"cellW":18.48,"y":322.43,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.shares","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":365.99,"cellH":14.52},
+  {"type":"grid","key":"subscriber1.cash","page":7,"cols":14,"x":203.36,"cellW":18.48,"y":380.51,"cellH":14.52},
+  {"type":"check","key":"subscriber2.title.mr","page":7,"x":184.88,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.mrs","page":7,"x":240.35,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.miss","page":7,"x":295.79,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.ms","page":7,"x":351.25,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.title.dr","page":7,"x":406.69,"y":453.13,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber2.firstName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":467.65,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.middleName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":482.17,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.lastName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":496.69,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.formerName","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":511.21,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.tin","page":7,"cols":13,"x":147.92,"cellW":18.48,"y":525.73,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.ghanaCard","page":7,"cols":11,"x":258.83,"cellW":18.48,"y":540.25,"cellH":14.55},
+  {"type":"check","key":"subscriber2.gender.male","page":7,"x":184.88,"y":569.32,"w":18.48,"h":14.52},
+  {"type":"check","key":"subscriber2.gender.female","page":7,"x":258.83,"y":569.32,"w":18.48,"h":14.52},
+  {"type":"grid","key":"subscriber2.dob","page":7,"cols":8,"x":147.92,"cellW":18.48,"y":583.84,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"subscriber2.placeOfBirth","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":598.36,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.nationality","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":612.88,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.occupation","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":627.4,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.digitalAddress","page":7,"cols":10,"x":147.92,"cellW":18.48,"y":641.92,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.address","page":7,"cols":17,"rows":2,"x":147.92,"cellW":18.48,"y":656.44,"cellH":14.52},
+  {"type":"grid","key":"subscriber2.shares","page":7,"cols":17,"x":147.92,"cellW":18.48,"y":685.48,"cellH":14.54},
+  {"type":"grid","key":"subscriber2.cash","page":7,"cols":14,"x":203.36,"cellW":18.48,"y":700.02,"cellH":14.52},
+  {"type":"grid","key":"msme.revenue","page":11,"cols":17,"x":147.92,"cellW":18.48,"y":119.1,"cellH":14.52},
+  {"type":"grid","key":"msme.employees","page":11,"cols":17,"x":147.92,"cellW":18.48,"y":133.62,"cellH":14.54},
+  {"type":"check","key":"bop.now","page":11,"x":147.92,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.later","page":11,"x":277.31,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.have","page":11,"x":406.69,"y":162.68,"w":18.48,"h":14.52},
+  {"type":"grid","key":"bop.reference","page":11,"cols":17,"x":147.92,"cellW":18.48,"y":177.2,"cellH":14.52},
+  {"type":"signature","key":"director1.signature","page":3,"x":233.7,"y":136.1,"w":140,"h":38},
+  {"type":"signature","key":"director2.signature","page":4,"x":234.7,"y":180.0,"w":140,"h":38},
+  {"type":"signature","key":"secretary.signature","page":5,"x":233.7,"y":48.9,"w":140,"h":38},
+  {"type":"signature","key":"attest.stamp.director.signature","page":5,"x":234.7,"y":397.9,"w":140,"h":38},
+  {"type":"signature","key":"attest.stamp.secretary.signature","page":5,"x":233.7,"y":484.6,"w":140,"h":38},
+  {"type":"signature","key":"attest.alt.director1.signature","page":5,"x":233.7,"y":600.8,"w":140,"h":38},
+  {"type":"signature","key":"attest.alt.director2.signature","page":5,"x":234.7,"y":717.3,"w":140,"h":38},
+  {"type":"signature","key":"attest.alt.secretary.signature","page":6,"x":233.7,"y":78.0,"w":140,"h":38},
+  {"type":"signature","key":"subscriber1.signature","page":7,"x":233.7,"y":397.5,"w":140,"h":38},
+  {"type":"signature","key":"subscriber2.signature","page":7,"x":233.7,"y":717.0,"w":140,"h":38}
+ ]
+}
+
+=== FILE: public/forms/form-a.mapping.json ===
+{
+ "form": "form-a",
+ "version": 1,
+ "fields": [
+  {"type":"grid","key":"business.name","page":0,"cols":19,"rows":11,"x":129.44,"cellW":18.48,"y":152.0,"cellH":14.52},
+  {"type":"check","key":"sector.Legal","page":0,"x":110.96,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Utilities","page":0,"x":110.96,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Tourism","page":0,"x":110.96,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Insurance","page":0,"x":110.96,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Agriculture","page":0,"x":110.96,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Oil and Gas","page":0,"x":110.96,"y":398.87,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Construction","page":0,"x":110.96,"y":413.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Telecom/ICT","page":0,"x":110.96,"y":427.93,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":203.36,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Education","page":0,"x":203.36,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Quarry / Mining","page":0,"x":203.36,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Entertainment","page":0,"x":203.36,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Food Industry","page":0,"x":203.36,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Manufacturing","page":0,"x":203.36,"y":398.87,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Pharmaceutical","page":0,"x":203.36,"y":413.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Security","page":0,"x":203.36,"y":427.93,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Media","page":0,"x":314.27,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Shipping & Port","page":0,"x":314.27,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Hospitality","page":0,"x":314.27,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Health Care","page":0,"x":314.27,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Securities/Brokers","page":0,"x":314.27,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Commerce/ Trading","page":0,"x":314.27,"y":398.87,"w":18.48,"h":14.54},
+  {"type":"check","key":"sector.Banking and Finance","page":0,"x":314.27,"y":413.41,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Sanitation","page":0,"x":314.27,"y":427.93,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Transport/Aerospace","page":0,"x":462.16,"y":326.27,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Estate/Housing","page":0,"x":462.16,"y":340.79,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Fashion/Beautification","page":0,"x":462.16,"y":355.31,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Refinery of Minerals","page":0,"x":462.16,"y":369.83,"w":18.48,"h":14.52},
+  {"type":"check","key":"sector.Others","page":0,"x":462.16,"y":384.35,"w":18.48,"h":14.52},
+  {"type":"paragraph","key":"sector.otherText","page":0,"x":332.77,"y":398.87,"w":147.87,"lineH":14.53,"lines":3},
+  {"type":"grid","key":"isic.1","page":0,"cols":19,"x":129.44,"cellW":18.48,"y":486.01,"cellH":14.52},
+  {"type":"grid","key":"isic.2","page":0,"cols":19,"x":129.44,"cellW":18.48,"y":500.53,"cellH":14.52},
+  {"type":"grid","key":"isic.3","page":0,"cols":19,"x":129.44,"cellW":18.48,"y":515.05,"cellH":14.52},
+  {"type":"paragraph","key":"business.activityDescription","page":0,"x":18.54,"y":544.09,"w":462.1,"lineH":14.52,"lines":7},
+  {"type":"grid","key":"commencement.date","page":0,"cols":8,"x":166.4,"cellW":18.48,"y":645.76,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"office.digitalAddress","page":0,"cols":17,"x":166.4,"cellW":18.48,"y":689.34,"cellH":14.52},
+  {"type":"grid","key":"office.houseNo","page":0,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":703.86,"cellH":14.52},
+  {"type":"grid","key":"office.street","page":0,"cols":17,"x":166.4,"cellW":18.48,"y":732.9,"cellH":14.52},
+  {"type":"grid","key":"office.city","page":0,"cols":17,"x":166.4,"cellW":18.48,"y":747.42,"cellH":14.52},
+  {"type":"grid","key":"office.district","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":12.54,"cellH":14.52},
+  {"type":"grid","key":"office.region","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":27.06,"cellH":14.52},
+  {"type":"check","key":"premises.rented","page":1,"x":240.35,"y":41.58,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.ownerOccupied","page":1,"x":369.73,"y":41.58,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.freeUse","page":1,"x":462.16,"y":41.58,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.partRented.yes","page":1,"x":258.83,"y":56.1,"w":18.48,"h":14.52},
+  {"type":"check","key":"premises.partRented.no","page":1,"x":314.27,"y":56.1,"w":18.48,"h":14.52},
+  {"type":"grid","key":"landlord.name","page":1,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":85.14,"cellH":14.52},
+  {"type":"check","key":"principal.same","page":1,"x":277.31,"y":143.24,"w":18.48,"h":14.52},
+  {"type":"grid","key":"principal.digitalAddress","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":157.76,"cellH":14.52},
+  {"type":"grid","key":"principal.houseNo","page":1,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":172.28,"cellH":14.52},
+  {"type":"grid","key":"principal.street","page":1,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":201.32,"cellH":14.52},
+  {"type":"grid","key":"principal.city","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":230.36,"cellH":14.52},
+  {"type":"grid","key":"principal.district","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":244.88,"cellH":14.52},
+  {"type":"grid","key":"principal.region","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":259.4,"cellH":14.52},
+  {"type":"grid","key":"postal.careOf","page":1,"cols":17,"rows":3,"x":166.4,"cellW":18.48,"y":419.17,"cellH":14.52},
+  {"type":"check","key":"postal.type.poBox","page":1,"x":221.87,"y":462.73,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.pmb","page":1,"x":295.79,"y":462.73,"w":18.48,"h":14.52},
+  {"type":"check","key":"postal.type.dtd","page":1,"x":369.73,"y":462.73,"w":18.48,"h":14.52},
+  {"type":"grid","key":"postal.number","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":477.25,"cellH":14.52},
+  {"type":"grid","key":"postal.town","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":491.77,"cellH":14.52},
+  {"type":"grid","key":"postal.region","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":506.29,"cellH":14.52},
+  {"type":"grid","key":"contact.phone1","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":535.33,"cellH":14.55},
+  {"type":"grid","key":"contact.phone2","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":549.88,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile1","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":564.4,"cellH":14.52},
+  {"type":"grid","key":"contact.mobile2","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":578.92,"cellH":14.52},
+  {"type":"grid","key":"contact.fax","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":593.44,"cellH":14.52},
+  {"type":"grid","key":"contact.email","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":607.96,"cellH":14.52},
+  {"type":"grid","key":"contact.website","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":622.48,"cellH":14.52},
+  {"type":"check","key":"proprietor.title.mr","page":1,"x":203.36,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.mrs","page":1,"x":277.31,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.miss","page":1,"x":351.25,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.ms","page":1,"x":406.69,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.title.dr","page":1,"x":462.16,"y":651.52,"w":18.48,"h":14.52},
+  {"type":"grid","key":"proprietor.firstName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":666.04,"cellH":14.52},
+  {"type":"grid","key":"proprietor.middleName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":680.56,"cellH":14.54},
+  {"type":"grid","key":"proprietor.lastName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":695.1,"cellH":14.52},
+  {"type":"grid","key":"proprietor.formerName","page":1,"cols":17,"x":166.4,"cellW":18.48,"y":709.62,"cellH":14.52},
+  {"type":"check","key":"proprietor.gender.male","page":1,"x":203.36,"y":724.14,"w":18.48,"h":14.52},
+  {"type":"check","key":"proprietor.gender.female","page":1,"x":277.31,"y":724.14,"w":18.48,"h":14.52},
+  {"type":"grid","key":"proprietor.dob","page":1,"cols":8,"x":166.4,"cellW":18.48,"y":738.66,"cellH":14.52,"clear":true},
+  {"type":"grid","key":"proprietor.nationality","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":12.54,"cellH":14.52},
+  {"type":"grid","key":"proprietor.occupation","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":27.06,"cellH":14.52},
+  {"type":"grid","key":"proprietor.mobile1","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":41.58,"cellH":14.52},
+  {"type":"grid","key":"proprietor.mobile2","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":56.1,"cellH":14.52},
+  {"type":"grid","key":"proprietor.fax","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":70.62,"cellH":14.52},
+  {"type":"grid","key":"proprietor.email","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":85.14,"cellH":14.52},
+  {"type":"grid","key":"proprietor.tin","page":2,"cols":13,"x":166.4,"cellW":18.48,"y":99.66,"cellH":14.52},
+  {"type":"grid","key":"proprietor.ghanaCard","page":2,"cols":11,"x":277.31,"cellW":18.48,"y":114.18,"cellH":14.52},
+  {"type":"grid","key":"residential.digitalAddress","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":157.76,"cellH":14.52},
+  {"type":"grid","key":"residential.houseNo","page":2,"cols":17,"rows":2,"x":166.4,"cellW":18.48,"y":172.28,"cellH":14.52},
+  {"type":"grid","key":"residential.street","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":201.32,"cellH":14.52},
+  {"type":"grid","key":"residential.city","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":215.84,"cellH":14.52},
+  {"type":"grid","key":"residential.district","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":230.36,"cellH":14.52},
+  {"type":"grid","key":"residential.region","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":244.88,"cellH":14.52},
+  {"type":"grid","key":"residential.country","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":259.4,"cellH":14.52},
+  {"type":"grid","key":"msme.revenue","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":288.47,"cellH":14.52},
+  {"type":"grid","key":"msme.employees","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":302.99,"cellH":14.52},
+  {"type":"check","key":"bop.now","page":2,"x":166.4,"y":332.03,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.later","page":2,"x":295.79,"y":332.03,"w":18.48,"h":14.52},
+  {"type":"check","key":"bop.have","page":2,"x":425.2,"y":332.03,"w":18.48,"h":14.52},
+  {"type":"grid","key":"bop.reference","page":2,"cols":17,"x":166.4,"cellW":18.48,"y":346.55,"cellH":14.52},
+  {"type":"text","key":"declaration.name","page":2,"x":48.5,"y":413.3,"w":254.2,"h":12},
+  {"type":"signature","key":"proprietor.signature","page":2,"x":120,"y":453.7,"w":120,"h":38}
+ ]
+}
+
+=== FILE: src/App.tsx ===
+import { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from './db/db';
+import { createClient, deleteClient } from './db/clients';
+import { exportBackup, getLastBackup, importBackup } from './db/backup';
+import { checkReadiness } from './domain/readiness';
+import type { RegistrationKind } from './schema/registration';
+import { CalibratePage } from './features/calibrate/CalibratePage';
+import { ImportPage } from './features/import/ImportPage';
+import { ClientPage } from './features/client/ClientPage';
+
+/**
+ * Phase 1 shell: proves the schema, database, readiness check and backup work end to end.
+ * The real intake and form screens arrive in Phases 3 to 5.
+ */
+export function App() {
+  const [view, setView] = useState<'clients' | 'import' | 'calibrate'>('clients');
+  const [openId, setOpenId] = useState<string | null>(null);
+  return (
+    <div className={`wrap ${view === 'calibrate' ? 'wide' : ''}`}>
+      <nav className="nav">
+        <button className={view === 'clients' ? 'on' : ''} onClick={() => setView('clients')}>Clients</button>
+        <button className={view === 'import' ? 'on' : ''} onClick={() => setView('import')}>Import</button>
+        <button className={view === 'calibrate' ? 'on' : ''} onClick={() => setView('calibrate')}>Calibrate forms</button>
+      </nav>
+      {view === 'calibrate' ? <CalibratePage /> : view === 'import' ? <ImportPage onDone={() => { setOpenId(null); setView('clients'); }} /> : openId ? <ClientPage id={openId} onBack={() => setOpenId(null)} /> : <ClientsPage onOpen={setOpenId} />}
+    </div>
+  );
+}
+
+function ClientsPage({ onOpen }: { onOpen: (id: string) => void }) {
+  const clients = useLiveQuery(() => db.clients.orderBy('updatedAt').reverse().toArray(), []);
+  const lastBackup = useLiveQuery(async () => (await getLastBackup()) ?? 0, [], undefined);
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState<RegistrationKind>('sole');
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function onCreate() {
+    const c = await createClient(kind, label);
+    setLabel('');
+    onOpen(c.id);
+  }
+
+  async function onExport() {
+    const json = await exportBackup();
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bizreg-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMessage({ text: 'Backup downloaded. It contains personal data: keep it somewhere safe.' });
+  }
+
+  async function onImport(file: File) {
+    try {
+      const r = await importBackup(await file.text(), 'merge');
+      setMessage({ text: `Imported: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged.` });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Import failed', bad: true });
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  return (
+    <>
+      <header>
+        <h1>BizReg Filler</h1>
+        <p>Data stays on this device.</p>
+      </header>
+
+      <section className="card">
+        <div className="row">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Client / business name"
+            onKeyDown={(e) => e.key === 'Enter' && onCreate()}
+          />
+          <select value={kind} onChange={(e) => setKind(e.target.value as RegistrationKind)}>
+            <option value="sole">Sole proprietorship (Form A)</option>
+            <option value="company">Company with shares (Form 3)</option>
+          </select>
+          <button onClick={onCreate}>Add client</button>
+        </div>
+      </section>
+
+      {clients && clients.length > 0 && lastBackup !== undefined && Date.now() - lastBackup > 7 * 86400000 && (
+        <p className="card warn">
+          {lastBackup === 0 ? 'No backup yet.' : `Last backup was ${Math.floor((Date.now() - lastBackup) / 86400000)} days ago.`}{' '}
+          Clearing browser data erases everything here: export a backup below.
+        </p>
+      )}
+      {clients?.length === 0 && <p className="meta">No clients yet.</p>}
+      {clients?.map((c) => {
+        const r = checkReadiness(c);
+        return (
+          <article className="card client" key={c.id}>
+            <div>
+              <h3>{c.label}</h3>
+              <div className="meta">
+                {c.kind === 'sole' ? 'Form A' : 'Form 3'} · {c.people.length} people ·{' '}
+                <span className="pill">{c.status}</span>
+              </div>
+              <div className="meta">
+                {r.ready ? (
+                  <span className="ok">Ready to print</span>
+                ) : (
+                  <span className="bad">{r.errors.length} missing/invalid</span>
+                )}
+                {r.warnings.length > 0 && <span className="warn"> · {r.warnings.length} to check</span>}
+              </div>
+            </div>
+            <div className="row">
+              <button onClick={() => onOpen(c.id)}>Open</button>
+              <button className="danger" onClick={() => confirm(`Delete "${c.label}"?`) && deleteClient(c.id)}>
+                Delete
+              </button>
+            </div>
+          </article>
+        );
+      })}
+
+      <section className="card">
+        <div className="row">
+          <button className="ghost" onClick={onExport}>Export backup</button>
+          <button className="ghost" onClick={() => fileRef.current?.click()}>Import backup</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={(e) => e.target.files?.[0] && onImport(e.target.files[0])}
+          />
+        </div>
+        {message && <p className={`msg ${message.bad ? 'bad' : ''}`}>{message.text}</p>}
+      </section>
+    </>
+  );
+}
+
+=== FILE: src/features/calibrate/CalibratePage.tsx ===
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FORMS, getForm } from '../../forms/registry';
+import type { KeyDef } from '../../forms/types';
+import { fillForm, stressValues } from '../../engine/fillPdf';
+import { findCellRun, gridFromRun, type PageLines } from '../../engine/gridDetect';
+import {
+  fieldBounds,
+  formatMapping,
+  nudgeField,
+  r2,
+  resolveGrid,
+  validateMapping,
+  type Field,
+  type Mapping,
+} from '../../engine/mapping';
+import { clearMappingOverride, loadMapping, loadPdfBytes, saveMappingOverride } from '../../engine/mappingStore';
+import { detectPageLines, openPdf, pageTextAnchors, renderPage, type PdfDoc, type TextAnchor } from '../../engine/pdfRender';
+import { loadPrintSettings } from '../../engine/printSettings';
+
+interface Selection {
+  key: string;
+  /** Index into mapping.fields, or null if the key has no box yet. */
+  idx: number | null;
+}
+
+type Status = { text: string; bad?: boolean };
+
+const emptyMapping = (form: string): Mapping => ({ form, version: 1, fields: [] });
+
+/**
+ * Place and adjust where each value goes on a blank form.
+ * Pick a field on the right, click its first box on the page: the tool snaps to the printed boxes.
+ */
+export function CalibratePage() {
+  const [formId, setFormId] = useState(FORMS[0]!.id);
+  const form = getForm(formId)!;
+
+  const [pdfBytes, setPdfBytes] = useState<Uint8Array>();
+  const [pdf, setPdf] = useState<PdfDoc>();
+  const [mapping, setMapping] = useState<Mapping>(emptyMapping(formId));
+  const [dirty, setDirty] = useState(false);
+  const [page, setPage] = useState(0);
+  const [zoom, setZoom] = useState(1.3);
+  const [pageSz, setPageSz] = useState({ width: 612, height: 792 });
+  const [lines, setLines] = useState<PageLines>();
+  const [anchors, setAnchors] = useState<TextAnchor[]>([]);
+  const [sel, setSel] = useState<Selection>();
+  const [armed, setArmed] = useState(false);
+  const [addNew, setAddNew] = useState(false);
+  const [showAnchors, setShowAnchors] = useState(false);
+  const [showLines, setShowLines] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [onlyUnmapped, setOnlyUnmapped] = useState(false);
+  const [status, setStatus] = useState<Status>();
+  const [previewUrl, setPreviewUrl] = useState<string>();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const linesCache = useRef(new Map<string, PageLines>());
+
+  // ---- load the form's PDF and mapping -------------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+    setPdf(undefined);
+    setSel(undefined);
+    setArmed(false);
+    setPage(0);
+    linesCache.current.clear();
+    (async () => {
+      try {
+        const bytes = await loadPdfBytes(form.pdfUrl);
+        const doc = await openPdf(bytes);
+        if (cancelled) return;
+        setPdfBytes(bytes);
+        setPdf(doc);
+      } catch (e) {
+        setStatus({ text: e instanceof Error ? e.message : 'Could not open the PDF', bad: true });
+      }
+      try {
+        const m = await loadMapping(form);
+        if (!cancelled) {
+          setMapping(m);
+          setDirty(false);
+          setStatus({ text: `Loaded ${m.fields.length} placed fields.` });
+        }
+      } catch {
+        if (!cancelled) {
+          setMapping(emptyMapping(form.id));
+          setDirty(false);
+          setStatus({ text: 'No mapping yet: pick a field on the right, then click its first box.' });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [form]);
+
+  // ---- draw the page, find its boxes and printed words --------------------------------------
+  useEffect(() => {
+    if (!pdf || !canvasRef.current) return;
+    let cancelled = false;
+    const canvas = canvasRef.current;
+    (async () => {
+      const dpr = window.devicePixelRatio || 1;
+      const size = await renderPage(pdf, page, canvas, zoom * dpr);
+      if (cancelled) return;
+      canvas.style.width = `${size.width * zoom}px`;
+      canvas.style.height = `${size.height * zoom}px`;
+      setPageSz(size);
+      setAnchors(await pageTextAnchors(pdf, page));
+      const cacheKey = `${formId}:${page}`;
+      let l = linesCache.current.get(cacheKey);
+      if (!l) {
+        setLines(undefined);
+        l = await detectPageLines(pdf, page);
+        linesCache.current.set(cacheKey, l);
+      }
+      if (!cancelled) setLines(l);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, page, zoom, formId]);
+
+  // ---- editing helpers ----------------------------------------------------------------------
+  const commit = useCallback((fields: Field[]) => {
+    setMapping((m) => ({ ...m, fields }));
+    setDirty(true);
+  }, []);
+
+  const selectedField = sel && sel.idx !== null ? mapping.fields[sel.idx] : undefined;
+  const selectedDef: KeyDef | undefined = sel ? form.keys.find((k) => k.key === sel.key) : undefined;
+
+  function replaceSelected(next: Field) {
+    if (!sel || sel.idx === null) return;
+    commit(mapping.fields.map((f, i) => (i === sel.idx ? next : f)));
+  }
+
+  function removeSelected() {
+    if (!sel || sel.idx === null) return;
+    commit(mapping.fields.filter((_, i) => i !== sel.idx));
+    setSel({ key: sel.key, idx: null });
+  }
+
+  const nudge = useCallback(
+    (dx: number, dy: number) => {
+      if (!sel || sel.idx === null) return;
+      const f = mapping.fields[sel.idx];
+      if (f) commit(mapping.fields.map((g, i) => (i === sel.idx ? nudgeField(g, dx, dy) : g)));
+    },
+    [sel, mapping.fields, commit],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName ?? '').toLowerCase();
+      if (['input', 'select', 'textarea'].includes(tag)) return;
+      const step = e.shiftKey ? 1 : 0.25;
+      const map: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      };
+      const d = map[e.key];
+      if (d) {
+        e.preventDefault();
+        nudge(d[0], d[1]);
+      }
+      if (e.key === 'Escape') setArmed(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [nudge]);
+
+  // ---- placing a field by clicking the page -------------------------------------------------
+  function place(x: number, y: number) {
+    if (!sel) return;
+    const def = selectedDef;
+    const type = def?.type ?? 'grid';
+    const run = lines ? findCellRun(lines, x, y) : null;
+    let field: Field;
+    let note = '';
+
+    if (type === 'grid') {
+      if (run) {
+        const g = gridFromRun(run, def?.cols, def?.rows);
+        field = { type: 'grid', key: sel.key, page, ...g } as Field;
+        if (def?.cols && g.cols < def.cols) note = ` Only ${g.cols} boxes available from there (expected ${def.cols}).`;
+      } else {
+        field = { type: 'grid', key: sel.key, page, cols: def?.cols ?? 10, rows: def?.rows ?? 1, x: r2(x), y: r2(y), cellW: 18.48, cellH: 14.52 };
+        note = ' No printed boxes found there, so I used a default grid: adjust it by hand.';
+      }
+    } else if (type === 'check') {
+      if (run) {
+        const x0 = run.colEdges[run.ci]!;
+        const y0 = run.rowEdges[run.ri]!;
+        field = { type: 'check', key: sel.key, page, x: r2(x0), y: r2(y0), w: r2(run.colEdges[run.ci + 1]! - x0), h: r2(run.rowEdges[run.ri + 1]! - y0) };
+      } else {
+        field = { type: 'check', key: sel.key, page, x: r2(x - 6), y: r2(y - 6), w: 12, h: 12 };
+        note = ' No printed box found there, so I used a 12 pt square.';
+      }
+    } else if (type === 'signature') {
+      // Signatures sit above the dotted line you click: a default box that you then nudge or resize.
+      field = { type: 'signature', key: sel.key, page, x: r2(x - 60), y: r2(y - 36), w: 120, h: 38 };
+      note = ' Signature box placed above the click: resize it so it sits on the dotted line.';
+    } else if (type === 'paragraph') {
+      if (run) {
+        const x0 = run.colEdges[run.ci]!;
+        const y0 = run.rowEdges[run.ri]!;
+        const availRows = run.rowEdges.length - 1 - run.ri;
+        field = {
+          type: 'paragraph', key: sel.key, page, x: r2(x0), y: r2(y0),
+          w: r2(run.colEdges[run.ci + 1]! - x0), lineH: r2(run.rowEdges[run.ri + 1]! - y0),
+          lines: Math.max(1, Math.min(def?.lines ?? 1, availRows)),
+        };
+      } else {
+        field = { type: 'paragraph', key: sel.key, page, x: r2(x), y: r2(y), w: 300, lineH: 14.5, lines: def?.lines ?? 3 };
+        note = ' No printed lines found there: adjust by hand.';
+      }
+    } else {
+      field = { type: 'text', key: sel.key, page, x: r2(x), y: r2(y - 7), w: 200, h: 14 };
+    }
+
+    if (sel.idx !== null && !addNew) {
+      commit(mapping.fields.map((f, i) => (i === sel.idx ? field : f)));
+      setSel({ key: sel.key, idx: sel.idx });
+    } else {
+      commit([...mapping.fields, field]);
+      setSel({ key: sel.key, idx: mapping.fields.length });
+    }
+    setArmed(false);
+    setAddNew(false);
+    setStatus({ text: `Placed ${sel.key}.${note}`, bad: !!note });
+  }
+
+  function onPageClick(e: React.MouseEvent<SVGSVGElement>) {
+    if (!armed) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    place((e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom);
+  }
+
+  function pickKey(key: string) {
+    const idx = mapping.fields.findIndex((f) => f.key === key);
+    setSel({ key, idx: idx >= 0 ? idx : null });
+    setAddNew(false);
+    if (idx >= 0) {
+      setArmed(false);
+      setPage(mapping.fields[idx]!.page);
+    } else {
+      const def = form.keys.find((k) => k.key === key);
+      if (def) setPage(def.page);
+      setArmed(true);
+    }
+  }
+
+  // ---- save / export / import / preview -----------------------------------------------------
+  async function save() {
+    const checked = validateMapping(mapping);
+    if (!checked.mapping) return setStatus({ text: `Not saved: ${checked.issues[0]}`, bad: true });
+    await saveMappingOverride(form.id, checked.mapping);
+    setDirty(false);
+    setStatus({ text: 'Saved in this browser. The app now uses it for printing. Export to keep a copy.' });
+  }
+
+  function exportJson() {
+    const url = URL.createObjectURL(new Blob([formatMapping(mapping)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${form.id}.mapping.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importJson(file: File) {
+    try {
+      const checked = validateMapping(JSON.parse(await file.text()));
+      if (!checked.mapping) return setStatus({ text: `Invalid mapping: ${checked.issues[0]}`, bad: true });
+      setMapping(checked.mapping);
+      setDirty(true);
+      setStatus({ text: `Imported ${checked.mapping.fields.length} fields. Save to use them.` });
+    } catch {
+      setStatus({ text: 'That file is not valid JSON', bad: true });
+    }
+  }
+
+  async function resetToBundled() {
+    if (!confirm('Discard the saved calibration in this browser and go back to the mapping shipped with the app?')) return;
+    await clearMappingOverride(form.id);
+    try {
+      setMapping(await loadMapping(form));
+    } catch {
+      setMapping(emptyMapping(form.id));
+    }
+    setDirty(false);
+    setStatus({ text: 'Back to the bundled mapping.' });
+  }
+
+  async function preview(kind: 'sample' | 'boxes') {
+    if (!pdfBytes) return;
+    const values = kind === 'boxes' ? stressValues(mapping) : form.buildValues(form.sampleClient());
+    const settings = await loadPrintSettings(form.id);
+    const { bytes, warnings } = await fillForm(pdfBytes, mapping, values, { settings, debug: kind === 'boxes' });
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' })));
+    setStatus(warnings.length ? { text: `Preview made. ${warnings.length} warnings, e.g. ${warnings[0]!.key}: ${warnings[0]!.message}`, bad: true } : { text: 'Preview made.' });
+  }
+
+  // ---- derived ------------------------------------------------------------------------------
+  const mappedKeys = useMemo(() => new Set(mapping.fields.map((f) => f.key)), [mapping.fields]);
+  const sections = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const out = new Map<string, KeyDef[]>();
+    for (const k of form.keys) {
+      if (onlyUnmapped && mappedKeys.has(k.key)) continue;
+      if (q && !k.label.toLowerCase().includes(q) && !k.key.toLowerCase().includes(q)) continue;
+      out.set(k.section, [...(out.get(k.section) ?? []), k]);
+    }
+    return [...out.entries()];
+  }, [form.keys, filter, onlyUnmapped, mappedKeys]);
+  const extraKeys = useMemo(
+    () => [...mappedKeys].filter((k) => !form.keys.some((d) => d.key === k)),
+    [mappedKeys, form.keys],
+  );
+
+  const pageCount = pdf?.numPages ?? 0;
+  const onPage = mapping.fields.map((f, i) => ({ f, i })).filter(({ f }) => f.page === page);
+
+  return (
+    <div className="cal">
+      <div className="cal-stage">
+        <div className="row cal-bar">
+          <select value={formId} onChange={(e) => setFormId(e.target.value)}>
+            {FORMS.map((f) => (
+              <option key={f.id} value={f.id}>{f.title}</option>
+            ))}
+          </select>
+          <button className="ghost" disabled={page <= 0} onClick={() => setPage(page - 1)}>‹</button>
+          <span data-testid="page-label">Page {page + 1} / {pageCount || '…'}</span>
+          <button className="ghost" disabled={page + 1 >= pageCount} onClick={() => setPage(page + 1)}>›</button>
+          <label className="meta">Zoom <input type="range" min={0.8} max={2.4} step={0.1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} /></label>
+          <label className="meta"><input type="checkbox" checked={showAnchors} onChange={(e) => setShowAnchors(e.target.checked)} /> Printed words</label>
+          <label className="meta"><input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} /> Detected lines</label>
+        </div>
+        {status && <p className={`msg ${status.bad ? 'bad' : ''}`} data-testid="status">{status.text}</p>}
+        {armed && sel && (
+          <p className="msg ok" data-testid="armed">Click the first box of “{selectedDef?.label ?? sel.key}” on the page (Esc to cancel).</p>
+        )}
+
+        <div className="cal-page" style={{ width: pageSz.width * zoom, height: pageSz.height * zoom }}>
+          <canvas ref={canvasRef} />
+          <svg
+            data-testid="overlay"
+            viewBox={`0 0 ${pageSz.width} ${pageSz.height}`}
+            width={pageSz.width * zoom}
+            height={pageSz.height * zoom}
+            className={armed ? 'armed' : ''}
+            onClick={onPageClick}
+          >
+            {showLines && lines && (
+              <g stroke="#16a34a" strokeWidth={0.4} opacity={0.8}>
+                {lines.v.map((v, i) => <line key={`v${i}`} x1={v.x} x2={v.x} y1={v.y0} y2={v.y1} />)}
+                {lines.h.map((h, i) => <line key={`h${i}`} y1={h.y} y2={h.y} x1={h.x0} x2={h.x1} />)}
+              </g>
+            )}
+            {showAnchors && anchors.map((a, i) => (
+              <rect key={i} x={a.x} y={a.y} width={a.w} height={a.h} fill="#facc15" opacity={0.35} pointerEvents="none" />
+            ))}
+            {onPage.map(({ f, i }) => {
+              const b = fieldBounds(f);
+              const active = sel?.idx === i;
+              return (
+                <g key={i} onClick={(e) => { if (!armed) { e.stopPropagation(); setSel({ key: f.key, idx: i }); } }} style={{ cursor: armed ? 'crosshair' : 'pointer' }}>
+                  <rect
+                    data-field={f.key}
+                    x={b.x} y={b.y} width={b.w} height={b.h}
+                    fill={active ? 'rgba(220,38,38,0.12)' : 'rgba(37,99,235,0.10)'}
+                    stroke={active ? '#dc2626' : '#2563eb'}
+                    strokeWidth={active ? 0.9 : 0.5}
+                  />
+                  {f.type === 'grid' && active && (() => {
+                    const g = resolveGrid(f);
+                    return g.colEdges.map((x, c) => <line key={c} x1={x} x2={x} y1={b.y} y2={b.y + b.h} stroke="#dc2626" strokeWidth={0.3} />);
+                  })()}
+                  {active && <text x={b.x} y={b.y - 1.5} fontSize={4.5} fill="#dc2626">{f.key}</text>}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+
+      <aside className="cal-side">
+        <div className="row">
+          <button onClick={save} disabled={!dirty} data-testid="save">Save{dirty ? ' •' : ''}</button>
+          <button className="ghost" onClick={exportJson}>Export JSON</button>
+          <label className="ghost-btn">Import<input type="file" accept="application/json" hidden onChange={(e) => e.target.files?.[0] && importJson(e.target.files[0])} /></label>
+        </div>
+        <div className="row">
+          <button className="ghost" onClick={() => preview('sample')}>Preview: sample client</button>
+          <button className="ghost" onClick={() => preview('boxes')}>Preview: fill every box</button>
+        </div>
+
+        {sel && (
+          <section className="card" data-testid="editor">
+            <strong>{selectedDef?.label ?? sel.key}</strong>
+            <div className="meta">{sel.key}</div>
+            {selectedField ? (
+              <>
+                <FieldEditor field={selectedField} onChange={replaceSelected} />
+                <div className="row nudge">
+                  <span className="meta">Nudge (Shift = 1 pt)</span>
+                  <button className="ghost" onClick={() => nudge(-0.25, 0)}>←</button>
+                  <button className="ghost" onClick={() => nudge(0, -0.25)}>↑</button>
+                  <button className="ghost" onClick={() => nudge(0, 0.25)}>↓</button>
+                  <button className="ghost" onClick={() => nudge(0.25, 0)}>→</button>
+                </div>
+                <div className="row">
+                  <button className="ghost" onClick={() => { setArmed(true); setAddNew(false); }}>Re-place</button>
+                  <button className="ghost" onClick={() => { setArmed(true); setAddNew(true); }}>Add another box</button>
+                  <button className="danger" onClick={removeSelected}>Remove</button>
+                </div>
+              </>
+            ) : (
+              <button onClick={() => setArmed(true)}>Place on page</button>
+            )}
+          </section>
+        )}
+
+        <div className="row">
+          <input placeholder="Filter fields" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <label className="meta"><input type="checkbox" checked={onlyUnmapped} onChange={(e) => setOnlyUnmapped(e.target.checked)} /> Unplaced only</label>
+        </div>
+        <div className="meta" data-testid="progress">{[...mappedKeys].filter((k) => form.keys.some((d) => d.key === k)).length} of {form.keys.length} placed</div>
+
+        <div className="cal-list">
+          {sections.map(([section, keys]) => (
+            <div key={section}>
+              <div className="cal-section">Section {section}</div>
+              {keys.map((k) => (
+                <button
+                  key={k.key}
+                  className={`cal-key ${sel?.key === k.key ? 'on' : ''}`}
+                  onClick={() => pickKey(k.key)}
+                  data-key={k.key}
+                >
+                  <span className={mappedKeys.has(k.key) ? 'ok' : 'meta'}>{mappedKeys.has(k.key) ? '●' : '○'}</span> {k.label}
+                  <span className="meta"> · p{k.page + 1}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+          {extraKeys.length > 0 && (
+            <div>
+              <div className="cal-section">Not in the key list</div>
+              {extraKeys.map((k) => <button key={k} className="cal-key" onClick={() => pickKey(k)}>{k}</button>)}
+            </div>
+          )}
+        </div>
+        <button className="danger" onClick={resetToBundled}>Reset to bundled mapping</button>
+      </aside>
+
+      {previewUrl && (
+        <div className="cal-preview">
+          <div className="row">
+            <strong>Preview</strong>
+            <a href={previewUrl} target="_blank" rel="noreferrer">Open in new tab</a>
+            <button className="ghost" onClick={() => setPreviewUrl(undefined)}>Close</button>
+          </div>
+          <iframe title="Preview" src={previewUrl} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------------------------------
+
+function Num({ label, value, onChange, step = 0.25, disabled }: { label: string; value: number | undefined; onChange: (n: number) => void; step?: number; disabled?: boolean }) {
+  return (
+    <label className="num">
+      <span>{label}</span>
+      <input type="number" step={step} value={value ?? ''} disabled={disabled} onChange={(e) => e.target.value !== '' && onChange(Number(e.target.value))} />
+    </label>
+  );
+}
+
+function FieldEditor({ field, onChange }: { field: Field; onChange: (f: Field) => void }) {
+  const set = <K extends string>(k: K, v: number) => onChange({ ...field, [k]: v } as Field);
+  if (field.type === 'grid') {
+    const irregularX = !!field.colEdges;
+    const irregularY = !!field.rowEdges;
+    return (
+      <div className="nums">
+        <Num label="x" value={field.x} onChange={(n) => set('x', n)} disabled={irregularX} />
+        <Num label="y" value={field.y} onChange={(n) => set('y', n)} disabled={irregularY} />
+        <Num label="box w" value={field.cellW} onChange={(n) => set('cellW', n)} disabled={irregularX} />
+        <Num label="box h" value={field.cellH} onChange={(n) => set('cellH', n)} disabled={irregularY} />
+        <Num label="cols" value={field.cols} step={1} onChange={(n) => set('cols', n)} disabled={irregularX} />
+        <Num label="rows" value={field.rows ?? 1} step={1} onChange={(n) => set('rows', n)} disabled={irregularY} />
+        <Num label="font" value={field.size ?? 10} step={0.5} onChange={(n) => set('size', n)} />
+        <label className="meta" style={{ gridColumn: '1 / -1' }}>
+          <input type="checkbox" checked={!!field.clear} onChange={(e) => onChange({ ...field, clear: e.target.checked })} /> Cover printed letters in the boxes
+        </label>
+        {(irregularX || irregularY) && <div className="meta" style={{ gridColumn: '1 / -1' }}>Irregular boxes: positions are fixed edges. Use the nudge buttons.</div>}
+      </div>
+    );
+  }
+  if (field.type === 'check' || field.type === 'signature') {
+    return (
+      <div className="nums">
+        <Num label="x" value={field.x} onChange={(n) => set('x', n)} />
+        <Num label="y" value={field.y} onChange={(n) => set('y', n)} />
+        <Num label="w" value={field.w} onChange={(n) => set('w', n)} />
+        <Num label="h" value={field.h} onChange={(n) => set('h', n)} />
+      </div>
+    );
+  }
+  if (field.type === 'text') {
+    return (
+      <div className="nums">
+        <Num label="x" value={field.x} onChange={(n) => set('x', n)} />
+        <Num label="y" value={field.y} onChange={(n) => set('y', n)} />
+        <Num label="w" value={field.w} onChange={(n) => set('w', n)} />
+        <Num label="h" value={field.h} onChange={(n) => set('h', n)} />
+        <Num label="font" value={field.size ?? 9} step={0.5} onChange={(n) => set('size', n)} />
+      </div>
+    );
+  }
+  return (
+    <div className="nums">
+      <Num label="x" value={field.x} onChange={(n) => set('x', n)} />
+      <Num label="y" value={field.y} onChange={(n) => set('y', n)} />
+      <Num label="w" value={field.w} onChange={(n) => set('w', n)} />
+      <Num label="line h" value={field.lineH} onChange={(n) => set('lineH', n)} />
+      <Num label="lines" value={field.lines} step={1} onChange={(n) => set('lines', n)} />
+      <Num label="font" value={field.size ?? 9} step={0.5} onChange={(n) => set('size', n)} />
+    </div>
+  );
+}
+
+=== FILE: src/features/client/PersonEditor.tsx ===
+import type { PersonDraft } from '../../domain/client';
+import { updatePerson } from '../../db/clients';
+import { GENDERS, GHANA_REGIONS, TITLES } from '../../schema/common';
+import { personLabel } from '../../schema/person';
+import { SignatureControl } from './SignatureControl';
+import { CheckField, SelectField, TextField, getPath, nest, type IssueFor } from './fields';
+
+const clean = (v: string) => (v.trim() === '' ? undefined : v);
+
+export function PersonEditor(p: {
+  clientId: string;
+  person: PersonDraft;
+  index: number;
+  roles: string[];
+  issue: (path: string) => ReturnType<IssueFor>;
+  onRemove: () => void;
+}) {
+  const { person, clientId } = p;
+  const base = `people[${p.index}]`;
+  const save = (path: string) => (v: string) => void updatePerson(clientId, person.id, nest(path, clean(v)) as never);
+  const t = (label: string, path: string, extra: { type?: 'date' | 'email' | 'tel'; wide?: boolean; placeholder?: string } = {}) => (
+    <TextField label={label} value={getPath(person, path)} onSave={save(path)} error={p.issue(`${base}.${path}`)} {...extra} />
+  );
+  const noTin = !person.tin;
+  return (
+    <details className="card person" open={!person.firstName}>
+      <summary>
+        <strong>{personLabel(person) || 'New person'}</strong>
+        {p.roles.map((r) => (
+          <span className="pill" key={r}>{r}</span>
+        ))}
+      </summary>
+      <div className="grid2">
+        <SelectField label="Title*" value={person.title} options={TITLES} onSave={save('title')} error={p.issue(`${base}.title`)} />
+        <SelectField label="Gender*" value={person.gender} options={GENDERS} onSave={save('gender')} error={p.issue(`${base}.gender`)} />
+        {t('First name*', 'firstName')}
+        {t('Middle name', 'middleName')}
+        {t('Last name*', 'lastName')}
+        {t('Former name', 'formerName')}
+        {t('Date of birth*', 'dob', { type: 'date' })}
+        {t('Place of birth*', 'placeOfBirth')}
+        {t('Nationality*', 'nationality')}
+        {t('Occupation*', 'occupation')}
+        {t('Ghana Card No.*', 'ghanaCard', { placeholder: 'GHA-000000000-0' })}
+        {t('TIN (blank = none)', 'tin')}
+        {t('Mobile 1*', 'mobile1', { type: 'tel' })}
+        {t('Mobile 2', 'mobile2', { type: 'tel' })}
+        {t('Email*', 'email', { type: 'email' })}
+        {t("Mother's full name (GRA TIN form)", 'mothersFullName')}
+      </div>
+      {noTin && <p className="meta warn">No TIN: the form says "Fill the GRA TIN form attached".</p>}
+      <h4>Residential address</h4>
+      <div className="grid2">
+        {t('House / building / flat*', 'residential.houseNo')}
+        {t('Landmark', 'residential.landmark')}
+        {t('Street*', 'residential.streetName')}
+        {t('City*', 'residential.city')}
+        {t('District*', 'residential.district')}
+        <SelectField label="Region*" value={getPath(person, 'residential.region')} options={GHANA_REGIONS} onSave={save('residential.region')} error={p.issue(`${base}.residential.region`)} />
+        {t('Digital address*', 'residential.digitalAddress', { placeholder: 'GA-123-4567' })}
+      </div>
+      {p.roles.some((r) => r.startsWith('Director')) && (
+        <>
+          <h4>Director details (Form 3)</h4>
+          <div className="grid2">
+            {t('Other directorships* (NONE if none)', 'otherDirectorships', { wide: true })}
+          </div>
+          <div className="chips">
+            {(['insolvent', 'fraud', 'promotion'] as const).map((k) => (
+              <CheckField
+                key={k}
+                label={{ insolvent: 'Declaration i: director of an insolvent company (YES)', fraud: 'Declaration ii: convicted of fraud/dishonesty (YES)', promotion: 'Declaration iii: convicted re company promotion/management (YES)' }[k]}
+                checked={person.declarations?.[k] === true}
+                onSave={(on) => void updatePerson(clientId, person.id, { declarations: { [k]: on } } as never)}
+              />
+            ))}
+          </div>
+          <h4>Occupational address (workplace)</h4>
+          <div className="grid2">
+            {t('House / building / flat*', 'occupationalAddress.houseNo')}
+            {t('Street*', 'occupationalAddress.streetName')}
+            {t('City*', 'occupationalAddress.city')}
+            {t('District*', 'occupationalAddress.district')}
+            <SelectField label="Region*" value={getPath(person, 'occupationalAddress.region')} options={GHANA_REGIONS} onSave={save('occupationalAddress.region')} error={p.issue(`${base}.occupationalAddress.region`)} />
+            {t('Digital address*', 'occupationalAddress.digitalAddress', { placeholder: 'GA-123-4567' })}
+          </div>
+        </>
+      )}
+      <SignatureControl personId={person.id} />
+      <div className="row end">
+        <button className="danger" onClick={p.onRemove}>Remove person</button>
+      </div>
+    </details>
+  );
+}
+
+=== FILE: src/features/client/PrintPanel.tsx ===
+import { useEffect, useRef, useState } from 'react';
+import type { ClientDoc } from '../../domain/client';
+import { checkReadiness } from '../../domain/readiness';
+import { makeAlignmentSheet } from '../../engine/alignmentSheet';
+import { fillForm, type FillWarning } from '../../engine/fillPdf';
+import { getSignatures } from '../../db/signatures';
+import { loadMapping, loadPdfBytes } from '../../engine/mappingStore';
+import { DEFAULT_PRINT, loadPrintSettings, savePrintSettings, type PrintSettings } from '../../engine/printSettings';
+import { FORMS } from '../../forms/registry';
+
+function download(bytes: Uint8Array, name: string) {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function PrintPanel({ doc }: { doc: ClientDoc }) {
+  const form = FORMS.find((f) => f.kind === doc.kind);
+  const [settings, setSettings] = useState<PrintSettings>(DEFAULT_PRINT);
+  const [loaded, setLoaded] = useState(false);
+  const [url, setUrl] = useState<string>();
+  const [warnings, setWarnings] = useState<FillWarning[]>([]);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [withSignatures, setWithSignatures] = useState(true);
+  const [signedCount, setSignedCount] = useState<{ have: number; of: number }>();
+  const bytes = useRef<Uint8Array | undefined>(undefined);
+  const readiness = checkReadiness(doc);
+
+  useEffect(() => {
+    if (form) void loadPrintSettings(form.id).then((s) => { setSettings(s); setLoaded(true); });
+  }, [form]);
+
+  if (!form) return <section className="card"><h3>Print</h3><p className="meta">Form 3 printing arrives in Phase 5.</p></section>;
+
+  const patch = (p: Partial<PrintSettings>) => {
+    const next = { ...settings, ...p };
+    setSettings(next);
+    void savePrintSettings(form.id, next);
+  };
+
+  async function generate() {
+    if (!form) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const [pdf, mapping] = await Promise.all([loadPdfBytes(form.pdfUrl), loadMapping(form)]);
+      const signers = form.signers(doc);
+      const sigs = withSignatures ? await getSignatures([...new Set(Object.values(signers).filter((x): x is string => !!x))]) : {};
+      const images: Record<string, Uint8Array> = {};
+      for (const [k, pid] of Object.entries(signers)) if (pid && sigs[pid]) images[k] = sigs[pid];
+      setSignedCount({ have: Object.keys(images).length, of: Object.keys(signers).length });
+      const r = await fillForm(pdf, mapping, form.buildValues(doc), { settings, images });
+      bytes.current = r.bytes;
+      setWarnings(r.warnings);
+      setUrl((old) => {
+        if (old) URL.revokeObjectURL(old);
+        return URL.createObjectURL(new Blob([r.bytes as BlobPart], { type: 'application/pdf' }));
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const safe = (doc.label || form.id).replace(/[^\w-]+/g, '_');
+  const num = (k: 'offsetX' | 'offsetY' | 'scale', label: string, step: number) => (
+    <label className="num">
+      {label}
+      <input type="number" step={step} value={settings[k]} onChange={(e) => patch({ [k]: Number(e.target.value) || (k === 'scale' ? 1 : 0) })} />
+    </label>
+  );
+
+  return (
+    <section className="card">
+      <h3>Fill & print: {form.title}</h3>
+      {readiness.ready ? (
+        <p className="ok">Everything the form requires is filled in.</p>
+      ) : (
+        <details>
+          <summary className="bad">{readiness.errors.length} required item(s) missing: you can still print a draft</summary>
+          <ul className="issues">
+            {readiness.errors.map((i, n) => (
+              <li key={n}>{i.who ? `${i.who}: ` : ''}{i.path.replace(/^registration\./, '')} · {i.message}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {readiness.warnings.length > 0 && (
+        <ul className="issues warn">
+          {readiness.warnings.map((i, n) => (<li key={n}>{i.who ? `${i.who}: ` : ''}{i.message}</li>))}
+        </ul>
+      )}
+      <div className="row">
+        <label className="num">Paper
+          <select value={settings.paper} onChange={(e) => patch({ paper: e.target.value as PrintSettings['paper'] })}>
+            <option value="a4">A4 (fit)</option><option value="letter">Letter</option><option value="original">Original size</option>
+          </select>
+        </label>
+        <label className="num">Output
+          <select value={settings.mode} onChange={(e) => patch({ mode: e.target.value as PrintSettings['mode'] })}>
+            <option value="merged">Form + text</option><option value="overlay">Text only (pre-printed form)</option>
+          </select>
+        </label>
+        {num('offsetX', 'Shift right (pt)', 0.5)}
+        {num('offsetY', 'Shift down (pt)', 0.5)}
+        {num('scale', 'Scale', 0.005)}
+      </div>
+      <label className="chk">
+        <input type="checkbox" checked={withSignatures} onChange={(e) => setWithSignatures(e.target.checked)} />
+        Include saved signatures (leave off to sign every space by hand)
+      </label>
+      <div className="row">
+        <button disabled={busy || !loaded} onClick={generate}>{busy ? 'Working…' : 'Preview'}</button>
+        <button className="ghost" disabled={!bytes.current} onClick={() => bytes.current && download(bytes.current, `${safe}-${form.id}.pdf`)}>Download PDF</button>
+        <button className="ghost" onClick={async () => download(await makeAlignmentSheet(settings), 'alignment-sheet.pdf')}>Alignment sheet</button>
+      </div>
+      <p className="meta">Print the alignment sheet at 100% / "actual size" first, hold it over a printed form against a light, and use the shift boxes until it lines up.</p>
+      {signedCount && withSignatures && (
+        <p className="meta">{signedCount.have} of {signedCount.of} signature spaces filled from saved signatures; the rest stay blank for a pen.</p>
+      )}
+      {error && <p className="bad">{error}</p>}
+      {warnings.length > 0 && (
+        <ul className="issues warn">{warnings.map((w, n) => (<li key={n}>{w.key}: {w.message}</li>))}</ul>
+      )}
+      {url && <iframe className="preview" title="Preview" src={url} />}
+    </section>
+  );
+}
+
+=== FILE: src/features/client/SignatureControl.tsx ===
+import { useLiveQuery } from 'dexie-react-hooks';
+import { useEffect, useRef, useState } from 'react';
+import { deleteSignature, getSignature, saveSignature } from '../../db/signatures';
+import { fileToSignaturePng } from '../../lib/signatureImage';
+
+/** Upload a photo or scan of the person's signature; the background is removed and it is kept on this device only. */
+export function SignatureControl({ personId }: { personId: string }) {
+  const png = useLiveQuery(() => getSignature(personId), [personId]);
+  const [url, setUrl] = useState<string>();
+  const [error, setError] = useState<string>();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!png) return setUrl(undefined);
+    const u = URL.createObjectURL(new Blob([png as BlobPart], { type: 'image/png' }));
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [png]);
+
+  async function onFile(file: File) {
+    setError(undefined);
+    try {
+      await saveSignature(personId, await fileToSignaturePng(file));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  return (
+    <div className="sig">
+      <h4>Signature</h4>
+      <div className="row">
+        {url ? <img className="sig-img" src={url} alt="Signature" /> : <span className="meta">No signature saved: the signature spaces stay blank for a pen.</span>}
+        <button className="ghost" onClick={() => fileRef.current?.click()}>{url ? 'Replace…' : 'Upload photo or scan…'}</button>
+        {url && <button className="danger" onClick={() => void deleteSignature(personId)}>Remove</button>}
+        <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && void onFile(e.target.files[0])} />
+      </div>
+      {error && <p className="bad">{error}</p>}
+      <p className="meta">Sign in dark ink on plain white paper and photograph it flat in good light. The white background is removed automatically.</p>
+    </div>
+  );
+}
+
+=== FILE: src/index.css ===
+:root {
+  --green: #14532d;
+  --bg: #f6f7f5;
+  --card: #ffffff;
+  --line: #d9ded8;
+  --text: #1c211d;
+  --muted: #5d675f;
+  --bad: #b42318;
+  --warn: #946200;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+header h1 { margin: 0; font-size: 1.4rem; color: var(--green); }
+header p { margin: 4px 0 16px; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+input { flex: 1; min-width: 160px; }
+button { cursor: pointer; background: var(--green); color: #fff; border-color: var(--green); }
+button.ghost { background: #fff; color: var(--green); }
+button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
+.client { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.client h3 { margin: 0 0 2px; font-size: 1rem; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+.pill { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--green); }
+.msg { margin: 8px 0 0; font-size: 0.9rem; }
+
+/* ---- navigation ---- */
+.nav { display: flex; gap: 6px; margin-bottom: 12px; }
+.nav button { background: #fff; color: var(--green); }
+.nav button.on { background: var(--green); color: #fff; }
+.wrap.wide { max-width: none; padding: 8px 12px; }
+.ghost-btn { cursor: pointer; padding: 8px 10px; border: 1px solid var(--green); color: var(--green); border-radius: 8px; background: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- calibration tool ---- */
+.cal { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start; }
+.cal-stage { min-width: 0; overflow: auto; max-height: calc(100vh - 90px); }
+.cal-bar { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0; }
+.cal-bar select { max-width: 280px; }
+.cal-page { position: relative; margin-top: 8px; box-shadow: 0 0 0 1px var(--line); }
+.cal-page canvas, .cal-page svg { position: absolute; left: 0; top: 0; }
+.cal-page svg.armed { cursor: crosshair; }
+.cal-side { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 90px); }
+.cal-list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; min-height: 120px; flex: 1; }
+.cal-section { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 6px 8px 2px; background: #f0f3ef; position: sticky; top: 0; }
+.cal-key { display: block; width: 100%; text-align: left; background: #fff; color: var(--text); border: 0; border-bottom: 1px solid #eef1ed; border-radius: 0; padding: 5px 8px; font-size: 0.85rem; }
+.cal-key.on { background: #e7f3ea; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.num { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--muted); }
+.num input { min-width: 0; width: 100%; padding: 4px 6px; }
+.nudge { align-items: center; }
+.cal-preview { position: fixed; inset: 3vh 3vw; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cal-preview iframe { flex: 1; border: 0; }
+input[type='checkbox'], input[type='range'], input[type='file'] { flex: none; min-width: 0; padding: 0; }
+.cal-bar label, .cal .row label { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Client detail */
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 8px 0; }
+@media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+.fld { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
+.fld.wide { grid-column: 1 / -1; }
+.fld input, .fld select, .fld textarea { font: inherit; color: var(--text); width: 100%; flex: none; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.err { color: var(--bad); font-style: normal; font-size: 0.75rem; }
+.chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 10px; }
+.chk { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
+.chk input { flex: none; width: auto; min-width: 0; }
+.person summary { cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+h4 { margin: 14px 0 4px; color: var(--green); font-size: 0.9rem; }
+.issues { margin: 6px 0; padding-left: 18px; font-size: 0.82rem; }
+.issues.warn { color: var(--warn); }
+iframe.preview { width: 100%; height: 80vh; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+.names input { flex: 1; min-width: 110px; }
+.grid3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px 12px; margin: 6px 0; }
+@media (max-width: 560px) { .grid3 { grid-template-columns: 1fr; } }
+.sig-img { max-height: 56px; max-width: 220px; background: repeating-conic-gradient(#eee 0 25%, #fff 0 50%) 0 0 / 12px 12px; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+
+=== FILE: src/db/signatures.test.ts ===
+import { beforeEach, describe, expect, it } from 'vitest';
+import { addPerson, createClient, deleteClient, removePerson } from './clients';
+import { exportBackup, getLastBackup, importBackup } from './backup';
+import { db } from './db';
+import { getSignature, getSignatures, saveSignature } from './signatures';
+import { savePrintSettings } from '../engine/printSettings';
+
+const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 250, 255]);
+
+beforeEach(async () => {
+  await db.clients.clear();
+  await db.settings.clear();
+});
+
+describe('signature storage', () => {
+  it('saves, reads and bulk-reads signatures', async () => {
+    await saveSignature('a', png);
+    expect(await getSignature('a')).toEqual(png);
+    expect(await getSignature('b')).toBeUndefined();
+    expect(Object.keys(await getSignatures(['a', 'b']))).toEqual(['a']);
+  });
+  it('removing a person or deleting a client deletes their signatures', async () => {
+    const c = await createClient('sole', 'x');
+    const p = await addPerson(c.id, { firstName: 'A' });
+    await saveSignature(p.id, png);
+    await removePerson(c.id, p.id);
+    expect(await getSignature(p.id)).toBeUndefined();
+    const q = await addPerson(c.id, { firstName: 'B' });
+    await saveSignature(q.id, png);
+    await deleteClient(c.id);
+    expect(await getSignature(q.id)).toBeUndefined();
+  });
+});
+
+describe('backup with signatures and settings', () => {
+  it('round-trips signatures and print settings, and stamps the backup time', async () => {
+    const c = await createClient('sole', 'x');
+    const p = await addPerson(c.id, { firstName: 'A' });
+    await saveSignature(p.id, png);
+    await savePrintSettings('form-a', { paper: 'a4', mode: 'merged', offsetX: 2, offsetY: -1, scale: 1 });
+    expect(await getLastBackup()).toBeUndefined();
+    const json = await exportBackup();
+    expect(await getLastBackup()).toBeGreaterThan(0);
+
+    await db.clients.clear();
+    await db.settings.clear();
+    await importBackup(json, 'replace');
+    expect(await getSignature(p.id)).toEqual(png);
+    expect((await db.settings.get('print:form-a'))?.value).toMatchObject({ offsetX: 2 });
+  });
+  it('merge keeps local print settings and existing signatures', async () => {
+    const c = await createClient('sole', 'x');
+    const p = await addPerson(c.id, {});
+    await saveSignature(p.id, png);
+    const json = await exportBackup();
+    await saveSignature(p.id, new Uint8Array([9, 9, 9]));
+    await importBackup(json, 'merge');
+    expect(await getSignature(p.id)).toEqual(new Uint8Array([9, 9, 9]));
+  });
+  it('still reads older backups that have no signatures', async () => {
+    const old = JSON.stringify({ app: 'bizreg-filler', version: 1, exportedAt: 1, clients: [] });
+    await expect(importBackup(old, 'merge')).resolves.toMatchObject({ added: 0 });
+  });
+});
+
+=== FILE: src/engine/fillPdf.test.ts ===
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { describe, expect, it } from 'vitest';
+import { fillForm, stressValues } from './fillPdf';
+import type { Mapping } from './mapping';
+import { DEFAULT_PRINT, computeTransform } from './printSettings';
+
+/** A 2-page Letter "form" with some printed text, so merged vs overlay can be told apart. */
+async function blankForm(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < 2; i++) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`BLANKFORM${i + 1}`, { x: 50, y: 700, size: 14, font });
+  }
+  return doc.save();
+}
+
+const mapping: Mapping = {
+  form: 't',
+  version: 1,
+  fields: [
+    { type: 'grid', key: 'name', page: 0, cols: 5, rows: 2, x: 100, y: 100, cellW: 10, cellH: 10 },
+    { type: 'check', key: 'tick', page: 0, x: 200, y: 100, w: 10, h: 10 },
+    { type: 'text', key: 'line', page: 0, x: 100, y: 200, w: 120, h: 12 },
+    { type: 'paragraph', key: 'para', page: 0, x: 100, y: 300, w: 150, lineH: 12, lines: 2 },
+    { type: 'grid', key: 'second', page: 1, cols: 4, x: 50, y: 50, cellW: 12, cellH: 12 },
+  ],
+};
+
+async function textItems(bytes: Uint8Array, pageNo: number) {
+  const doc = await pdfjs.getDocument({ data: bytes.slice(), useSystemFonts: true, verbosity: 0 }).promise;
+  const page = await doc.getPage(pageNo);
+  const content = await page.getTextContent();
+  return content.items
+    .filter((i) => 'str' in i)
+    .map((i) => {
+      const t = (i as { str: string; transform: number[] }).transform;
+      return { str: (i as { str: string }).str, x: t[4] as number, y: t[5] as number };
+    });
+}
+
+describe('fillForm', () => {
+  it('outputs A4 pages with the blank form merged in', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'KOFI' });
+    const out = await PDFDocument.load(bytes);
+    expect(out.getPageCount()).toBe(2);
+    const { width, height } = out.getPage(0).getSize();
+    expect(width).toBeCloseTo(595.276, 2);
+    expect(height).toBeCloseTo(841.89, 2);
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).toContain('BLANKFORM1');
+  });
+
+  it('places each grid character at the centre of its box, with the page transform applied', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'KOFI' });
+    const items = await textItems(bytes, 1);
+    const T = computeTransform(DEFAULT_PRINT, 612, 792);
+    const size = 7.2; // min(10, cellH 10 * .72, cellW 10 * .9)
+    const font = await (async () => {
+      const d = await PDFDocument.create();
+      return d.embedFont(StandardFonts.Helvetica);
+    })();
+    // "K" is the first box: centre x = 105, centre y = 105
+    const k = items.find((i) => i.str.startsWith('K'))!;
+    const expectedX = T.ox + (105 - font.widthOfTextAtSize('K', size) / 2) * T.s;
+    const expectedY = T.outH - (T.oy + (105 + (0.716 * size) / 2) * T.s);
+    expect(k.x).toBeCloseTo(expectedX, 0);
+    expect(k.y).toBeCloseTo(expectedY, 0);
+    // "I" (4th char) is 30pt right of "K" in form space
+    const iItem = items.find((i) => i.str === 'I')!;
+    expect(iItem.x - k.x).toBeGreaterThan(29 * T.s - 2);
+    expect(iItem.x - k.x).toBeLessThan(31 * T.s + 2);
+  });
+
+  it('wraps onto the second row and skips spaces', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'AB CDEFGH' });
+    const items = await textItems(bytes, 1);
+    const a = items.find((i) => i.str.startsWith('A'))!;
+    const f = items.find((i) => i.str.startsWith('F'))!;
+    const T = computeTransform(DEFAULT_PRINT, 612, 792);
+    // "AB" row 1; "CDEFG" (5 cols) cannot fit after "AB", so it starts row 2; "F" is 3rd on row 2.
+    expect(a.y - f.y).toBeCloseTo(10 * T.s, 0);
+  });
+
+  it('overlay mode leaves the printed form out', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, { name: 'KOFI' }, { settings: { ...DEFAULT_PRINT, mode: 'overlay' } });
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).not.toContain('BLANKFORM');
+    expect(all).toContain('K');
+  });
+
+  it('draws ticks, text lines and paragraphs, and only for the requested pages', async () => {
+    const { bytes, warnings } = await fillForm(
+      await blankForm(),
+      mapping,
+      { tick: true, line: 'HELLO LINE', para: 'ONE TWO THREE FOUR FIVE SIX SEVEN', second: 'ZZ' },
+      { pages: [0] },
+    );
+    expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).toContain('HELLO LINE');
+    expect(all).toContain('ONE TWO');
+    expect(all).not.toContain('ZZ');
+    expect(warnings.map((w) => w.key)).not.toContain('tick');
+  });
+
+  it('warns about truncation, unprintable characters and values with no place on the form', async () => {
+    const { warnings } = await fillForm(await blankForm(), mapping, {
+      name: 'THIS NAME IS FAR TOO LONG FOR TWO ROWS OF FIVE',
+      line: 'A漢B',
+      nowhere: 'X',
+      emptyIsIgnored: '',
+    });
+    const msgs = warnings.map((w) => `${w.key}: ${w.message}`).join('\n');
+    expect(msgs).toMatch(/name: Too long for 5×2 boxes/);
+    expect(msgs).toMatch(/line: Characters not printable/);
+    expect(msgs).toMatch(/nowhere: .*not mapped/);
+    expect(msgs).not.toMatch(/emptyIsIgnored/);
+  });
+
+  it('debug mode labels fields with their keys', async () => {
+    const { bytes } = await fillForm(await blankForm(), mapping, {}, { debug: true, pages: [0] });
+    const all = (await textItems(bytes, 1)).map((i) => i.str).join('|');
+    expect(all).toContain('name');
+    expect(all).toContain('para');
+  });
+});
+
+describe('stressValues', () => {
+  it('gives every mapped field something to draw', () => {
+    const v = stressValues(mapping);
+    expect(Object.keys(v).sort()).toEqual(['line', 'name', 'para', 'second', 'tick']);
+    expect(v.tick).toBe(true);
+    expect(String(v.name)).toHaveLength(10);
+  });
+});
+
+describe('signature fields', () => {
+  // A real 2x1 PNG (red, blue), so pdf-lib can embed it.
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR42mP8z8Dwn4EIAAA5SgP+MfXeAAAAAElFTkSuQmCC'), (c) => c.charCodeAt(0));
+  const sigMapping: Mapping = { form: 't', version: 1, fields: [{ type: 'signature', key: 'sig', page: 0, x: 100, y: 500, w: 100, h: 40 }] };
+
+  it('embeds the image once even when used in two places', async () => {
+    const two: Mapping = { ...sigMapping, fields: [...sigMapping.fields, { type: 'signature', key: 'sig2', page: 1, x: 100, y: 500, w: 100, h: 40 }] };
+    const blank = await blankForm();
+    const r = await fillForm(blank, two, {}, { images: { sig: png, sig2: png } });
+    expect(r.warnings).toEqual([]);
+    const withOne = await fillForm(blank, two, {}, { images: { sig: png } });
+    expect(r.bytes.length).toBeGreaterThan(withOne.bytes.length); // drawn on both pages vs one
+    const none = await fillForm(blank, two, {}, {});
+    expect(withOne.bytes.length).toBeGreaterThan(none.bytes.length);
+  });
+  it('leaves the space blank without an image and warns on a corrupt one', async () => {
+    const blank = await blankForm();
+    expect((await fillForm(blank, sigMapping, {}, {})).warnings).toEqual([]);
+    const bad = await fillForm(blank, sigMapping, {}, { images: { sig: new Uint8Array([1, 2, 3]) } });
+    expect(bad.warnings[0]?.message).toMatch(/Signature image could not be read/);
+  });
+  it('ignores signature fields when stress-filling', () => {
+    expect(stressValues(sigMapping)).toEqual({});
+  });
+});
+
+=== FILE: src/lib/signatureImage.test.ts ===
+import { describe, expect, it } from 'vitest';
+import { cleanSignature, type Rgba } from './signatureImage';
+
+/** White canvas with a dark stroke and a grey "shadow" band, like a phone photo. */
+function photo(w: number, h: number, ink: Array<[number, number]>, bg = 245): Rgba {
+  const data = new Uint8ClampedArray(w * h * 4).fill(bg);
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  for (const [x, y] of ink) {
+    const i = (y * w + x) * 4;
+    data[i] = 20; data[i + 1] = 20; data[i + 2] = 60;
+  }
+  return { data, width: w, height: h };
+}
+
+describe('cleanSignature', () => {
+  it('makes the paper transparent, keeps the ink, and crops to it', () => {
+    const r = cleanSignature(photo(40, 30, [[10, 8], [11, 8], [12, 9], [20, 15]]), { margin: 1 })!;
+    expect(r.width).toBe(20 - 10 + 1 + 2); // ink spans x 10..20, plus margin on each side
+    expect(r.height).toBe(15 - 8 + 1 + 2);
+    const alphas = [...r.data].filter((_, i) => i % 4 === 3);
+    expect(alphas.filter((a) => a > 200).length).toBe(4);
+    expect(alphas.filter((a) => a === 0).length).toBe(alphas.length - 4);
+  });
+  it('treats an even grey shadow as paper, not ink', () => {
+    expect(cleanSignature(photo(30, 30, [], 225))).toBeUndefined();
+  });
+  it('returns undefined for a blank page', () => {
+    expect(cleanSignature(photo(20, 20, []))).toBeUndefined();
+  });
+  it('gives faint strokes partial transparency', () => {
+    const p = photo(10, 10, [[5, 5]]);
+    const i = (5 * 10 + 5) * 4;
+    p.data[i] = p.data[i + 1] = p.data[i + 2] = 170; // mid-grey pen
+    const r = cleanSignature(p, { margin: 0 })!;
+    expect(r.data[3]).toBeGreaterThan(40);
+    expect(r.data[3]).toBeLessThan(255);
+  });
+});
+

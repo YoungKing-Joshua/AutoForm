@@ -1,0 +1,126 @@
+{
+ "form": "form-26c",
+ "version": 1,
+ "fields": [
+  {
+   "type": "text",
+   "key": "person.name",
+   "page": 0,
+   "x": 160.9,
+   "y": 224.4,
+   "w": 292.2,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.name",
+   "page": 0,
+   "x": 157.0,
+   "y": 292.9,
+   "w": 299.9,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.houseNo",
+   "page": 0,
+   "x": 126.3,
+   "y": 313.7,
+   "w": 87.8,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.landmark",
+   "page": 0,
+   "x": 293.3,
+   "y": 313.7,
+   "w": 228.1,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.street",
+   "page": 0,
+   "x": 171.6,
+   "y": 334.7,
+   "w": 291.5,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declarant.town",
+   "page": 0,
+   "x": 160.7,
+   "y": 355.7,
+   "w": 279.9,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "declared.at",
+   "page": 0,
+   "x": 142.8,
+   "y": 623.6,
+   "w": 351.9,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "dated.day",
+   "page": 0,
+   "x": 136.1,
+   "y": 646.5,
+   "w": 87.8,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "dated.month",
+   "page": 0,
+   "x": 266.9,
+   "y": 646.5,
+   "w": 180.0,
+   "h": 15.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "dated.year",
+   "page": 0,
+   "x": 454.2,
+   "y": 647.5,
+   "w": 31.0,
+   "h": 13.0,
+   "size": 10,
+   "clear": true
+  },
+  {
+   "type": "signature",
+   "key": "applicant.signature",
+   "page": 0,
+   "x": 73,
+   "y": 661.5,
+   "w": 140,
+   "h": 20
+  },
+  {
+   "type": "text",
+   "key": "applicant.name",
+   "page": 0,
+   "x": 222,
+   "y": 669.6,
+   "w": 265.0,
+   "h": 15.0,
+   "size": 10
+  }
+ ]
+}

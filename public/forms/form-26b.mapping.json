@@ -1,0 +1,96 @@
+{
+ "form": "form-26b",
+ "version": 1,
+ "fields": [
+  {
+   "type": "text",
+   "key": "company.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 191.6,
+   "w": 440.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.name",
+   "page": 0,
+   "x": 71.3,
+   "y": 320.0,
+   "w": 462.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.formerName",
+   "page": 0,
+   "x": 71.3,
+   "y": 371.7,
+   "w": 462.0,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.residence",
+   "page": 0,
+   "x": 71.3,
+   "y": 423.2,
+   "w": 462.0,
+   "h": 14.1,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.poBox",
+   "page": 0,
+   "x": 71.3,
+   "y": 474.7,
+   "w": 462.0,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "text",
+   "key": "person.mobile",
+   "page": 0,
+   "x": 160.7,
+   "y": 500.4,
+   "w": 369.8,
+   "h": 14.0,
+   "size": 10
+  },
+  {
+   "type": "paragraph",
+   "key": "person.qualification",
+   "page": 0,
+   "x": 71.3,
+   "y": 545.4,
+   "w": 462.0,
+   "lineH": 25.75,
+   "lines": 3,
+   "size": 9.5
+  },
+  {
+   "type": "signature",
+   "key": "person.signature",
+   "page": 0,
+   "x": 134.1,
+   "y": 629.7,
+   "w": 160,
+   "h": 32
+  },
+  {
+   "type": "text",
+   "key": "date",
+   "page": 0,
+   "x": 108.3,
+   "y": 702.3,
+   "w": 221.2,
+   "h": 15.0,
+   "size": 10
+  }
+ ]
+}
