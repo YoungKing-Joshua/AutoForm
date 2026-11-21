@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sampleCompanyClient, sampleSoleClient } from '../forms/sample';
 import type { ClientDoc } from './client';
-import { fieldName, groupByWho, plainIssue, statusLine, stepOf, things } from './plainStatus';
+import { countUnder, fieldName, groupByWho, plainIssue, statusLine, stepOf, things } from './plainStatus';
 import { checkReadiness } from './readiness';
 
 describe('plain-language issues', () => {
@@ -36,6 +36,21 @@ describe('plain-language issues', () => {
       { who: 'Director 1: Kofi Mensah', items: ['Date of birth is missing'] },
       { who: 'Business details', items: ['Company name is missing'] },
     ]);
+  });
+
+  it('counts the issues inside a folded section, including nested fields, and nothing else', () => {
+    const issues = [
+      { path: 'registration.registeredOffice.city', message: 'Required' },
+      { path: 'registration.registeredOffice.region', message: 'Required' },
+      { path: 'registration.registeredOfficeNote', message: 'Required' }, // a different field that only starts the same
+      { path: 'registration.subscribers[0].sharesToTake', message: 'Required' },
+      { path: 'registration.sectors', message: 'Pick at least one sector' },
+      { path: 'people[0].registeredOffice', message: 'x' },
+    ];
+    expect(countUnder(issues, ['registeredOffice'])).toBe(2);
+    expect(countUnder(issues, ['subscribers'])).toBe(1);
+    expect(countUnder(issues, ['sectors', 'otherSector'])).toBe(1);
+    expect(countUnder(issues, ['auditor'])).toBe(0);
   });
 
   it('sorts issues into the people step or the business step', () => {

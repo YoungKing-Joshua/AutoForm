@@ -165,6 +165,15 @@ label.chk { min-height: 44px; cursor: pointer; }
 .person > summary { min-height: 44px; }
 .step .num { font-size: 0.85rem; }
 .badge { font-size: 0.78rem; }
+/* ---- folding sections in step 2 (closed at first on a phone) ---- */
+.fold { border-top: 1px solid var(--line); margin-top: 6px; }
+.fold > summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--green); list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: '▾'; color: var(--muted); transition: transform 0.15s; }
+.fold[open] > summary::after { transform: rotate(180deg); }
+.fold > summary > span:first-child { flex: 1; }
+.fold-body { padding-bottom: 8px; }
+
 /* ---- phase 15: signature editor ---- */
 .sig-editor { display: grid; gap: 10px; }
 .sig-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

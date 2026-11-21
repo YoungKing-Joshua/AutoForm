@@ -337,3 +337,35 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 - The whole app at phone size. Step 2 "Business details" is very long (full sector checklist); say if you want it split into folding parts.
 - Read `docs/USER-GUIDE.md` and say if any wording should change for your agents and clients.
 - Still open from earlier: phase 13 real files, phase 14 real addresses, printed forms on real paper.
+
+---
+
+## 2026-11-21: step 2 folds into sections on a phone
+
+**Done**
+- New `Fold` component (`src/features/ui.tsx`): a section that starts **closed on a phone** (screen 560 px wide or less) and **open on wider screens**. When closed, its heading shows "N needed": how many required things inside are still missing.
+- Step 2 now has 12 folding sections:
+  - Company card: Directors, Company secretary, Subscribers, Shares and stated capital, Auditor. The name, ending, constitution, presenter and signing fields at the top stay open.
+  - Business card: Sectors (heading shows how many are chosen), Principal activities, Registered office (with ownership for a sole proprietor), Principal place of business, Postal address, Business contact, MSME and BOP. A sole proprietor's business name, start date and proprietor stay open at the top.
+- `countUnder` in `src/domain/plainStatus.ts` counts the readiness errors under given registration fields (nested fields included, e.g. `registeredOffice.city`, `subscribers[0]...`), with a new test.
+- `ClientPage` passes this count to `CompanyEditor` and `RegistrationEditor` (an optional `needed` prop). No field, saving or readiness rule changed.
+- `scripts/phone-check.mjs` now opens a brand-new company and checks that all step 2 sections start closed on a phone, that sections still missing something show "N needed", and that all start open at 1024 px. It also prints step 2's height.
+- CLAUDE.md section 5 updated.
+
+**Assumptions**
+- "Phone" means 560 px wide or less, the same width at which the layout already switches to one column.
+- Sections start closed every time the client page opens on a phone; the app does not remember which ones were open.
+
+**Results**
+- Typecheck: pass.
+- Tests: 286/286 pass (28 files).
+- Build: pass (same warnings as before).
+- **Phone check (production build):**
+  - A new company on a phone: 12 sections, 0 open, 11 showing "N needed".
+  - Step 2 is 1,711 px tall folded, against 7,348 px with every section open.
+  - At 1024 px: all 12 open.
+  - All 10 everyday screens: no overflow, no small tap targets, no tiny text. Install and offline results unchanged (all pass).
+  - On the screenshot, the folded counts add up to the step's total (15 in sections + 5 in the open fields = 20).
+
+**Check by eye**
+- On your phone: open a client, check that step 2 is now short, and that tapping a section heading opens it. Say if any section should start open.

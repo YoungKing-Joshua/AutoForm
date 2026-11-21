@@ -76,6 +76,15 @@ export function statusLine(doc: ClientDoc, r: Readiness = checkReadiness(doc)): 
 /** Which guided step of the client page an issue belongs to: the people, or the business details. */
 export const stepOf = (issue: Issue): 'people' | 'business' => (issue.path.startsWith('people') ? 'people' : 'business');
 
+/**
+ * How many issues concern the given registration fields (and anything inside them), e.g. ["registeredOffice"]
+ * counts "registration.registeredOffice.city". Used for the "N needed" count on a folded section.
+ */
+export function countUnder(issues: Issue[], fields: string[]): number {
+  const roots = fields.map((f) => `registration.${f}`);
+  return issues.filter((i) => roots.some((r) => i.path === r || i.path.startsWith(`${r}.`) || i.path.startsWith(`${r}[`))).length;
+}
+
 /** Issues grouped under the person (or "Business details") they concern, in first-seen order. */
 export function groupByWho(issues: Issue[], fallback = 'Business details'): { who: string; items: string[] }[] {
   const groups = new Map<string, string[]>();

@@ -62,7 +62,7 @@ Lessons learned that matter for any future work:
 Direction, not a script. Detailed prompts are in `docs/prompt.md`. Phases 11 to 15 are done; see section 4.
 
 - **Owner checks still open:** real client files (phase 13), real digital addresses (phase 14), the app on a real phone and printed forms on real paper (section 10).
-- **Possible next polish (not started):** step 2 "Business details" is very long on a phone (the full sector checklist); it could be split into smaller folding parts. The Advanced calibration tool is desktop-only.
+- **Done after phase 15:** step 2 "Business details" folds into sections (`Fold` in `src/features/ui.tsx`): closed at first on a phone (≤ 560 px), open on wider screens, each closed section showing "N needed" (`countUnder` in `plainStatus.ts`). The Advanced calibration tool remains desktop-only.
 - **16. Later, only after asking the owner:** OCR for scanned photos, handwriting-style fonts.
 
 ## 6. Architecture rules (hard-won; follow them)

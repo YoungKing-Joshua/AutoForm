@@ -5,6 +5,7 @@ import { BOP_CHOICES, SECTORS } from '../../schema/business';
 import { POSTAL_TYPES } from '../../schema/address';
 import { OWNERSHIP } from '../../schema/registration';
 import { personLabel } from '../../schema/person';
+import { Fold } from '../ui';
 import { AddressHint, CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
 
 const clean = (v: string) => (v.trim() === '' ? undefined : v);
@@ -12,7 +13,12 @@ const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefin
 const BOP_LABEL: Record<string, string> = { now: 'Apply for BOP now', later: 'Apply for BOP later', have: 'Already have a BOP' };
 
 /** Business details shared by Form A and Form 3 (the company-only parts live in CompanyEditor). */
-export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+export function RegistrationEditor({ doc, issue, needed = () => 0 }: {
+  doc: ClientDoc;
+  issue: (path: string) => ReturnType<IssueFor>;
+  /** How many required things are missing under these registration fields (for the folded sections). */
+  needed?: (fields: string[]) => number;
+}) {
   const reg = doc.registration as Record<string, unknown>;
   const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
   const err = (path: string) => issue(`registration.${path}`);
@@ -64,7 +70,7 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
         </label>
       </div>}
 
-      <h4>Sector(s)*</h4>
+      <Fold title={`Sector(s)*${sectors.length ? `: ${sectors.length} chosen` : ''}`} needed={needed(['sectors', 'otherSector'])}>
       <div className="chips">
         {SECTORS.map((s) => (
           <CheckField key={s} label={s} checked={sectors.includes(s)} onSave={(on) => set('sectors', on ? [...sectors, s] : sectors.filter((x) => x !== s))} />
@@ -72,8 +78,9 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
       </div>
       {sectors.includes('Others') && <div className="grid2">{t('Other sector (write-in)', 'otherSector', { wide: true })}</div>}
       {err('sectors') && <em className="err">{err('sectors')!.message}</em>}
+      </Fold>
 
-      <h4>Principal activities</h4>
+      <Fold title="Principal activities" needed={needed(['isicCodes', 'activityDescription'])}>
       <div className="grid2">
         <TextField
           label="ISIC codes (4 digits, up to 3, comma-separated)"
@@ -84,8 +91,9 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
         />
         <TextArea label="Brief description of business activities (if no ISIC code)" value={reg.activityDescription} onSave={(v) => set('activityDescription', clean(v))} error={err('activityDescription')} />
       </div>
+      </Fold>
 
-      <h4>Registered office</h4>
+      <Fold title="Registered office" needed={needed(['registeredOffice', 'ownership', 'partRented', 'landlordName'])}>
       {addr('registeredOffice')}
       {sole && <div className="grid2">
         <SelectField label="Ownership of premises*" value={reg.ownership} options={OWNERSHIP} onSave={(v) => set('ownership', clean(v))} error={err('ownership')} />
@@ -96,12 +104,14 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
           </>
         )}
       </div>}
+      </Fold>
 
-      <h4>Principal place of business</h4>
+      <Fold title="Principal place of business" needed={needed(['principalSameAsRegistered', 'principalPlace'])}>
       <CheckField label="Same as registered office" checked={same} onSave={(on) => set('principalSameAsRegistered', on)} />
       {reg.principalSameAsRegistered === false && addr('principalPlace')}
+      </Fold>
 
-      <h4>Postal address</h4>
+      <Fold title="Postal address" needed={needed(['postal'])}>
       <div className="grid2">
         {t('C/O', 'postal.careOf')}
         <SelectField label="Type*" value={getPath(reg, 'postal.type')} options={POSTAL_TYPES} onSave={(v) => set('postal.type', clean(v))} error={err('postal.type')} />
@@ -109,8 +119,9 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
         {t('Town*', 'postal.town')}
         <SelectField label="Region*" value={getPath(reg, 'postal.region')} options={GHANA_REGIONS} onSave={(v) => set('postal.region', clean(v))} error={err('postal.region')} />
       </div>
+      </Fold>
 
-      <h4>Business contact</h4>
+      <Fold title="Business contact" needed={needed(['contact'])}>
       <div className="grid2">
         {t('Email*', 'contact.email', { type: 'email' })}
         {t('Mobile 1*', 'contact.mobile1', { type: 'tel' })}
@@ -120,8 +131,9 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
         {t('Fax', 'contact.fax')}
         {t('Website', 'contact.website')}
       </div>
+      </Fold>
 
-      <h4>MSME and BOP</h4>
+      <Fold title="MSME and BOP" needed={needed(['revenueEnvisaged', 'employeesEnvisaged', 'bop', 'bopReference'])}>
       <div className="grid2">
         {t('Revenue envisaged (GHS)*', 'revenueEnvisaged', { numeric: true, type: 'number' })}
         {t('Employees envisaged*', 'employeesEnvisaged', { numeric: true, type: 'number' })}
@@ -137,6 +149,7 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
         </label>
         {reg.bop === 'have' && t('BOP reference no.', 'bopReference')}
       </div>
+      </Fold>
     </section>
   );
 }

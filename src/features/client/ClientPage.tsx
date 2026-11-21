@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { addPerson, deleteClient, getClient, patchClient, removePerson } from '../../db/clients';
-import { groupByWho, stepOf, things } from '../../domain/plainStatus';
+import { countUnder, groupByWho, stepOf, things } from '../../domain/plainStatus';
 import { checkReadiness, type Issue } from '../../domain/readiness';
 import { BackLink, SampleBadge, Step } from '../ui';
 import { CompanyEditor } from './CompanyEditor';
@@ -45,6 +45,8 @@ export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
   };
   const peopleErrors = r.errors.filter((i) => stepOf(i) === 'people');
   const businessErrors = r.errors.filter((i) => stepOf(i) === 'business');
+  /** Required things still missing in some registration fields: shown on a folded section. */
+  const needed = (fields: string[]) => countUnder(r.errors, fields);
 
   async function onDelete() {
     if (!doc || !confirm(`Delete "${doc.label}" and everything saved for it, including signatures? This cannot be undone.`)) return;
@@ -99,8 +101,8 @@ export function ClientPage({ id, onBack }: { id: string; onBack: () => void }) {
       </Step>
 
       <Step n={2} title="Business details" status={<StepStatus errors={businessErrors} />}>
-        {doc.kind === 'company' && <CompanyEditor doc={doc} issue={issue} />}
-        <RegistrationEditor doc={doc} issue={issue} />
+        {doc.kind === 'company' && <CompanyEditor doc={doc} issue={issue} needed={needed} />}
+        <RegistrationEditor doc={doc} issue={issue} needed={needed} />
       </Step>
 
       <Step n={3} title="Check before printing" status={r.ready ? <span className="status ready">✓ All set</span> : undefined}>

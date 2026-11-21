@@ -123,6 +123,28 @@ await shoot('home-empty', 'No clients yet');
 await click('Start a new client');
 await sleep(400);
 await shoot('home-new-client', 'What is being registered?');
+
+// Step 2 folds: closed at first on a phone, with "N needed" on sections still missing something; open on a wide screen.
+const FOLDS = `(() => { const f = [...document.querySelectorAll('details.fold')]; const step2 = [...document.querySelectorAll('.step')][1];
+  return { folds: f.length, open: f.filter((d) => d.open).length, needed: f.filter((d) => /needed/.test(d.querySelector('summary').innerText)).length,
+    step2Height: step2 ? Math.round(step2.getBoundingClientRect().height) : 0 }; })()`;
+await click('A company');
+if (!(await waitFor(`location.hash.startsWith('#/client/')`))) throw new Error('The new company did not open');
+await sleep(1200);
+await shoot('client-new-company', 'Business details');
+const phoneFolds = await evaluate(FOLDS);
+console.log(`folds on a phone: ${JSON.stringify(phoneFolds)}`);
+if (phoneFolds.folds < 10 || phoneFolds.open !== 0 || phoneFolds.needed < 5) throw new Error('Step 2 sections are not folded as expected on a phone');
+await evaluate(`document.querySelectorAll('details.fold').forEach((d) => d.open = true)`);
+await sleep(300);
+console.log(`step 2 height with every section open: ${(await evaluate(FOLDS)).step2Height}px (folded: ${phoneFolds.step2Height}px)`);
+await send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 800, deviceScaleFactor: 1, mobile: false });
+await send('Page.reload');
+await sleep(1500);
+const wideFolds = await evaluate(FOLDS);
+console.log(`folds on a wide screen: ${JSON.stringify(wideFolds)}`);
+if (wideFolds.open !== wideFolds.folds) throw new Error('Step 2 sections should start open on a wide screen');
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 await go('#/');
 if (!(await click('Try a sample client'))) throw new Error('No "Try a sample client" button');
 if (!(await waitFor(`location.hash.startsWith('#/client/')`))) throw new Error('The sample client did not open');

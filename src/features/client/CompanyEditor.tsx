@@ -3,6 +3,7 @@ import { updateRegistration } from '../../db/clients';
 import { GHANA_REGIONS as REGIONS } from '../../schema/common';
 import { ATTESTATIONS, ENDINGS, MAX_SUBSCRIBERS, SECRETARY_QUALIFICATIONS } from '../../schema/registration';
 import { personLabel } from '../../schema/person';
+import { Fold } from '../ui';
 import { AddressHint, CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
 
 const clean = (v: string) => (v.trim() === '' ? undefined : v);
@@ -11,7 +12,12 @@ const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefin
 interface Sub { personId?: string; sharesToTake?: number; considerationCash?: number }
 
 /** Form 3 company-only details: name, directors, secretary, subscribers, auditor, shares. */
-export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: string) => ReturnType<IssueFor> }) {
+export function CompanyEditor({ doc, issue, needed = () => 0 }: {
+  doc: ClientDoc;
+  issue: (path: string) => ReturnType<IssueFor>;
+  /** How many required things are missing under these registration fields (for the folded sections). */
+  needed?: (fields: string[]) => number;
+}) {
   const reg = doc.registration as Record<string, unknown> & { directorIds?: string[]; subscribers?: Sub[]; secretaryQualifications?: string[] };
   const set = (path: string, v: unknown) => void updateRegistration(doc.id, nest(path, v) as never);
   const err = (path: string) => issue(`registration.${path}`);
@@ -58,14 +64,15 @@ export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: st
         {t('Signing date (26A, 26B, 26C; blank = fill by hand)', 'signing.date', { type: 'date' })}
       </div>
 
-      <h4>Directors* (two)</h4>
+      <Fold title="Directors* (two)" needed={needed(['directorIds'])}>
       <div className="grid2">
         {[0, 1].map((i) => (
           <PersonSelect key={i} label={`Director ${i + 1}`} value={dirs[i]} onPick={(id) => setDir(i, id)} error={i === 0 ? err('directorIds') : undefined} />
         ))}
       </div>
+      </Fold>
 
-      <h4>Company secretary*</h4>
+      <Fold title="Company secretary*" needed={needed(['secretaryId', 'secretaryQualifications'])}>
       <div className="grid2">
         <PersonSelect label="Secretary (individual)" value={reg.secretaryId as string | undefined} onPick={(id) => set('secretaryId', id)} error={err('secretaryId')} />
       </div>
@@ -75,8 +82,9 @@ export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: st
         ))}
       </div>
       {err('secretaryQualifications') && <em className="err">{err('secretaryQualifications')!.message}</em>}
+      </Fold>
 
-      <h4>Subscribers* (up to {MAX_SUBSCRIBERS})</h4>
+      <Fold title={`Subscribers* (up to ${MAX_SUBSCRIBERS})`} needed={needed(['subscribers'])}>
       {Array.from({ length: MAX_SUBSCRIBERS }, (_, i) => (
         <div className="grid3" key={i}>
           <PersonSelect label={`Subscriber ${i + 1}`} value={subs[i]?.personId} onPick={(id) => setSub(i, { personId: id })} error={i === 0 ? err('subscribers') : undefined} />
@@ -84,16 +92,18 @@ export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: st
           <TextField label="Cash paid (GHS)" type="number" value={subs[i]?.considerationCash} onSave={(v) => subs[i]?.personId && setSub(i, { considerationCash: num(v) })} />
         </div>
       ))}
+      </Fold>
 
-      <h4>Shares and stated capital</h4>
+      <Fold title="Shares and stated capital" needed={needed(['shares'])}>
       <div className="grid2">
         {t('Authorised equity shares*', 'shares.authorisedEquity', { numeric: true, type: 'number' })}
         {t('Authorised preference shares', 'shares.authorisedPreference', { numeric: true, type: 'number' })}
         {t('Stated capital (GHS)*', 'shares.statedCapital', { numeric: true, type: 'number' })}
       </div>
       <p className="meta">Issued shares and cash paid are totalled from the subscribers.</p>
+      </Fold>
 
-      <h4>Auditor*</h4>
+      <Fold title="Auditor*" needed={needed(['auditor'])}>
       <div className="grid2">
         {t('Firm name*', 'auditor.firmName', { wide: true })}
         {t('TIN', 'auditor.tin')}
@@ -110,6 +120,7 @@ export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: st
         {t('Digital address*', 'auditor.address.digitalAddress')}
         <AddressHint address={getPath(reg, 'auditor.address')} onFill={(patch) => set('auditor.address', patch)} />
       </div>
+      </Fold>
     </section>
   );
 }
