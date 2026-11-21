@@ -212,3 +212,59 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 - Drop or choose a real Word, PDF and Excel file from a client and see whether the details land in the right fields. Nothing real was available to test with.
 - The paste screen with the new file button, drop highlight and problem message, at phone width.
 - Offline: after `npm run build` and `npm run preview`, load the app once, go offline, and read a PDF.
+
+---
+
+## 2026-11-21: open check carried over from phase 13
+
+**Done**
+- Recorded at the owner's request: phase 13 (reading Word, PDF, Excel, CSV and text files) **still needs a check by the owner with real client files**. It has only been tested on files built in the tests with invented details. Until then, treat document reading as unproven on real files, especially Word files with text boxes, headers or unusual layouts, and PDFs whose text may come out of order.
+
+**Assumptions**
+- None.
+
+**Results**
+- No code changed (typecheck, 263/263 tests and build passed in the phase 13 entry).
+
+**Check by eye**
+- Open: drop real client Word, PDF and Excel files on the paste screen and confirm the details land in the right fields.
+
+---
+
+## 2026-11-21: phase 14, digital address help
+
+**Done**
+- **Sources researched (guardrail 8):**
+  - **ghanapostgps.com (official).** It confirms the format (first letter = region, second = district). Its Region/District Code Guide lists only 8 Greater Accra codes (GA, GB, GC, GD, GE, GS, GX, GY); the full guide page `/regions-and-district-codes/` was empty when read.
+  - **Wikipedia, "Postal codes in Ghana"** (revision 1346943312): a table of about 210 codes using the 16 regions, with no source cited for it.
+  - **A Parcelforce (Royal Mail) 2019 Ghana postcode PDF,** tried as a cross-check: blocked (HTTP 403).
+- `scripts/gps-codes.mjs`: downloads that exact Wikipedia revision, parses the table by script (not retyped), adds the 8 official codes, and writes `src/domain/digitalAddressCodes.ts`. That gives 218 codes, each marked `official` or `wikipedia`. The code shared by two rows (A4/A9) became two entries. GY (Ada East) is from the official site only.
+- `src/domain/digitalAddress.ts`:
+  - **Suggestion:** region and district from a code, with a note saying how sure it is ("official Ghana Post GPS code guide" or "unofficial list, please confirm", always "check the district").
+  - **Region letter only:** used when the code isn't listed. For letters split in 2018 (B, N, V, W) it offers the possible regions and picks none.
+  - **Comparison with what was typed:** offers to fill only empty fields and describes a disagreement. Short district names match full ones ("Kumasi" matches "Kumasi Metropolitan District").
+- **Client page:** `AddressHint` under every address (home, workplace, business, principal place, auditor). It shows the suggestion and source; "Use this" fills only empty region/district boxes; a disagreement is pointed out and nothing is changed.
+- **`checkReadiness`:** a new *warning* (never an error) when an address's region or district disagrees with its digital address.
+- **Paste reader:** a person with a digital address but no region or district gets both added as "Check" fields with the reason. A region given in the message that disagrees is kept and marked "Check".
+- **Online town lookup: not built** (the phase calls it optional). Ghana Post GPS has no open public API, and unofficial lookups would send clients' addresses to a third party. Recorded in CLAUDE.md section 10 as the owner's decision.
+- **Tests:**
+  - `src/domain/digitalAddress.test.ts` (9): table sanity, official codes, suggestions, the 2018 regions, region-letter fallback, fill-only-empty, mismatch wording.
+  - 3 new reader tests and 2 new readiness tests.
+  - The fixture tests now also expect the suggested region and district (Check) for each company person. Every earlier check is kept.
+- README (digital address section, layout) and CLAUDE.md sections 4, 5 and 10 updated. Searched the changed and new files for details from the real messages: none. The generated code table was left out of the search because it is public data, and some district names in it are also places in the messages.
+
+**Assumptions**
+- Wikipedia's table is usable as an unverified source if every suggestion says so and is only applied by the user. Guardrail 8 allows this with the source named and the data flagged.
+- A district code not in the table may still exist; then only the region letter is used.
+- Districts in the table are as of 2017 and may since have been split or renamed.
+
+**Results**
+- Typecheck: pass.
+- Tests: 277/277 pass (28 files). One failure on the first run, in my own new test: `toMatchObject` with `district: undefined` requires the key to exist. Rewritten; no code change needed.
+- Build: pass (same warnings as before).
+- The two built-in sample clients show the same status and warnings as before (no false address warnings).
+
+**Check by eye**
+- On a client page, the green address note under each address, the "Use this" button, and the yellow note when a region disagrees.
+- A few real clients' digital addresses: is the suggested district right? The table is unverified.
+- Decide whether you want an online town lookup at all (see CLAUDE.md section 10).

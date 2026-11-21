@@ -1,3 +1,4 @@
+import { checkAgainstTyped, suggestFromDigitalAddress } from '../domain/digitalAddress';
 import { clean } from '../lib/format';
 import { splitFullName } from '../lib/names';
 import { digitalAddress, email, ghanaCard, normalizeDigitalAddress, normalizeGhanaCard, normalizePhone, normalizeTin, phone, tin } from '../schema/common';
@@ -295,6 +296,29 @@ function fieldsFor(key: LabelKey, raw: string, note?: string): ReadField[] {
 
 const isPersonKey = (k: FieldKey): k is PersonKey => !BUSINESS.has(k);
 
+/**
+ * A digital address without a region or district: suggest them from the Ghana Post GPS code, marked "check".
+ * A region or district given in the message that disagrees is kept as written and marked "check" with the reason.
+ */
+function addAddressSuggestions(p: ReadPerson): void {
+  const da = p.fields.digitalAddress;
+  if (!da || da.status === 'invalid') return;
+  const s = suggestFromDigitalAddress(da.value);
+  if (!s) return;
+  const region = p.fields.region?.status === 'ok' ? p.fields.region.value : undefined;
+  const district = p.fields.district?.value;
+  const c = checkAgainstTyped(s, { ...(region ? { region } : {}), ...(district ? { district } : {}) });
+  const why = `Suggested from the digital address: ${s.note}`;
+  if (c.fill.region && !p.fields.region) p.fields.region = { key: 'region', value: c.fill.region, status: 'check', reason: why, raw: '' };
+  if (c.fill.district && !p.fields.district) p.fields.district = { key: 'district', value: c.fill.district, status: 'check', reason: why, raw: '' };
+  if (c.mismatch) {
+    for (const k of ['region', 'district'] as const) {
+      const f = p.fields[k];
+      if (f && f.raw && f.status === 'ok' && c.mismatch.includes(`the ${k} is`)) p.fields[k] = { ...f, status: 'check', reason: c.mismatch };
+    }
+  }
+}
+
 export function readMessage(text: string): ReadResult {
   const people: ReadPerson[] = [];
   const business: ReadResult['business'] = {};
@@ -379,6 +403,7 @@ export function readMessage(text: string): ReadResult {
   }
 
   const found = people.filter((p) => Object.keys(p.fields).length > 0);
+  found.forEach(addAddressSuggestions);
   let kindReason: string;
   let kindSure = true;
   let chosen: RegistrationKind;

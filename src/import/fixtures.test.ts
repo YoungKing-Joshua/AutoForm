@@ -17,6 +17,9 @@ const flagged = (fields: Partial<Record<string, ReadField>>) =>
   Object.fromEntries(Object.values(fields).filter((f) => f!.status !== 'ok').map((f) => [f!.key, f!.status]));
 const NAME_PARTS = ['firstName', 'lastName', 'middleName'];
 const TEMPLATE_PERSON = ['dob', 'digitalAddress', 'email', 'ghanaCard', 'houseNo', 'mobile1', 'mothersFullName', 'placeOfBirth'];
+/** The company template asks no region or district: both are suggested from the digital address (phase 14). */
+const SUGGESTED = ['district', 'region'];
+const SUGGESTED_FLAGS = { region: 'check', district: 'check' };
 
 describe('fixture: sole proprietor, labelled form', () => {
   const r = read('sole-labelled-form.txt');
@@ -30,7 +33,7 @@ describe('fixture: sole proprietor, labelled form', () => {
       ['boxNumber', 'city', 'digitalAddress', 'district', 'dob', 'email', 'firstName', 'ghanaCard', 'houseNo', 'lastName', 'middleName', 'mobile1', 'occupation', 'region', 'streetName', 'tin'],
     );
     expect(flagged(r.business)).toEqual({});
-    expect(flagged(r.people[0]!.fields)).toEqual({});
+    expect(flagged(r.people[0]!.fields)).toEqual({}); // the typed region and district agree with the digital address
   });
 });
 
@@ -46,20 +49,25 @@ describe('fixture: company template forwarded three times in one paste', () => {
     expect(flagged(r.business)).toEqual({});
   });
   it('recognises each person, leaving blank answers out', () => {
-    expect(keys(r.people[0]!.fields)).toEqual([...TEMPLATE_PERSON, 'boxNumber', 'landmark', 'firstName', 'lastName'].sort());
-    expect(keys(r.people[1]!.fields)).toEqual([...TEMPLATE_PERSON, 'boxNumber', 'landmark', ...NAME_PARTS].sort());
-    expect(keys(r.people[2]!.fields)).toEqual([...TEMPLATE_PERSON, ...NAME_PARTS].sort());
+    expect(keys(r.people[0]!.fields)).toEqual([...TEMPLATE_PERSON, ...SUGGESTED, 'boxNumber', 'landmark', 'firstName', 'lastName'].sort());
+    expect(keys(r.people[1]!.fields)).toEqual([...TEMPLATE_PERSON, ...SUGGESTED, 'boxNumber', 'landmark', ...NAME_PARTS].sort());
+    expect(keys(r.people[2]!.fields)).toEqual([...TEMPLATE_PERSON, ...SUGGESTED, ...NAME_PARTS].sort());
   });
-  it('flags exactly the real problems', () => {
-    expect(flagged(r.people[0]!.fields)).toEqual({ email: 'invalid' }); // email without an ending
-    expect(flagged(r.people[1]!.fields)).toEqual({ firstName: 'check', middleName: 'check', lastName: 'check' }); // 4-part name
+  it('flags exactly the real problems, plus the region and district suggested from each digital address', () => {
+    expect(flagged(r.people[0]!.fields)).toEqual({ email: 'invalid', ...SUGGESTED_FLAGS }); // email without an ending
+    expect(flagged(r.people[1]!.fields)).toEqual({ firstName: 'check', middleName: 'check', lastName: 'check', ...SUGGESTED_FLAGS }); // 4-part name
     expect(flagged(r.people[2]!.fields)).toEqual({
       firstName: 'check', middleName: 'check', lastName: 'check', // name possibly surname-first
       houseNo: 'check', // house number field also holds a digital address
       digitalAddress: 'check', // digital address taken out of a longer text
+      ...SUGGESTED_FLAGS,
     });
     expect(r.people[0]!.fields.email!.reason).toMatch(/ending/);
     expect(r.people[2]!.fields.digitalAddress!.reason).toMatch(/rest was left out/);
+    for (const p of r.people) {
+      expect(p.fields.region!.reason).toMatch(/Suggested from the digital address/);
+      expect(p.fields.district!.reason).toMatch(/check the district/);
+    }
   });
 });
 
@@ -70,12 +78,12 @@ describe('fixture: one person, dash after each label', () => {
     expect(r.people).toHaveLength(1);
   });
   it('drops the "None" box number and keeps everything else', () => {
-    expect(keys(r.people[0]!.fields)).toEqual([...TEMPLATE_PERSON, 'landmark', 'tin', ...NAME_PARTS].sort());
+    expect(keys(r.people[0]!.fields)).toEqual([...TEMPLATE_PERSON, ...SUGGESTED, 'landmark', 'tin', ...NAME_PARTS].sort());
     expect(keys(r.business)).toEqual(['activityDescription', 'businessDigitalAddress', 'businessName']);
   });
   it('flags the unreadable business digital address, the maiden name with its remark, and the name order', () => {
     expect(flagged(r.business)).toEqual({ businessDigitalAddress: 'invalid' });
-    expect(flagged(r.people[0]!.fields)).toEqual({ firstName: 'check', middleName: 'check', lastName: 'check', mothersFullName: 'check' });
+    expect(flagged(r.people[0]!.fields)).toEqual({ firstName: 'check', middleName: 'check', lastName: 'check', mothersFullName: 'check', ...SUGGESTED_FLAGS });
     expect(r.people[0]!.fields.mothersFullName!.reason).toMatch(/maiden name.*remark/s);
   });
 });
@@ -87,11 +95,11 @@ describe('fixture: one person, spaced bullets', () => {
     expect(r.people).toHaveLength(1);
   });
   it('recognises the person and the business digital address only', () => {
-    expect(keys(r.people[0]!.fields)).toEqual([...TEMPLATE_PERSON, 'boxNumber', 'landmark', 'firstName', 'lastName'].sort());
+    expect(keys(r.people[0]!.fields)).toEqual([...TEMPLATE_PERSON, ...SUGGESTED, 'boxNumber', 'landmark', 'firstName', 'lastName'].sort());
     expect(keys(r.business)).toEqual(['businessDigitalAddress']);
   });
   it('flags the short Ghana Card, the mistyped digital address and the maiden name', () => {
-    expect(flagged(r.people[0]!.fields)).toEqual({ ghanaCard: 'invalid', mothersFullName: 'check' });
+    expect(flagged(r.people[0]!.fields)).toEqual({ ghanaCard: 'invalid', mothersFullName: 'check', ...SUGGESTED_FLAGS });
     expect(r.people[0]!.fields.ghanaCard!.reason).toMatch(/9 digits/);
     expect(flagged(r.business)).toEqual({ businessDigitalAddress: 'invalid' });
     expect(r.business.businessDigitalAddress!.reason).toMatch(/two letters/);

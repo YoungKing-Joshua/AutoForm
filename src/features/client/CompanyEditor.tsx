@@ -3,7 +3,7 @@ import { updateRegistration } from '../../db/clients';
 import { GHANA_REGIONS as REGIONS } from '../../schema/common';
 import { ATTESTATIONS, ENDINGS, MAX_SUBSCRIBERS, SECRETARY_QUALIFICATIONS } from '../../schema/registration';
 import { personLabel } from '../../schema/person';
-import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+import { AddressHint, CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
 
 const clean = (v: string) => (v.trim() === '' ? undefined : v);
 const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
@@ -108,6 +108,7 @@ export function CompanyEditor({ doc, issue }: { doc: ClientDoc; issue: (path: st
         {t('District*', 'auditor.address.district')}
         <SelectField label="Region*" value={getPath(reg, 'auditor.address.region')} options={REGIONS} onSave={(v) => set('auditor.address.region', clean(v))} error={err('auditor.address.region')} />
         {t('Digital address*', 'auditor.address.digitalAddress')}
+        <AddressHint address={getPath(reg, 'auditor.address')} onFill={(patch) => set('auditor.address', patch)} />
       </div>
     </section>
   );

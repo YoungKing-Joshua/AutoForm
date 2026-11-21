@@ -3,7 +3,7 @@ import { updatePerson } from '../../db/clients';
 import { GENDERS, GHANA_REGIONS, TITLES } from '../../schema/common';
 import { MARITAL_STATUSES, PEP_CONNECTIONS, PEP_REASONS, PEP_STATUSES, TIN_CATEGORIES, TIN_ID_TYPES, personLabel } from '../../schema/person';
 import { SignatureControl } from './SignatureControl';
-import { CheckField, SelectField, TextField, getPath, nest, type IssueFor } from './fields';
+import { AddressHint, CheckField, SelectField, TextField, getPath, nest, type IssueFor } from './fields';
 
 const clean = (v: string) => (v.trim() === '' ? undefined : v);
 
@@ -21,6 +21,8 @@ export function PersonEditor(p: {
   const t = (label: string, path: string, extra: { type?: 'date' | 'email' | 'tel'; wide?: boolean; placeholder?: string } = {}) => (
     <TextField label={label} value={getPath(person, path)} onSave={save(path)} error={p.issue(`${base}.${path}`)} {...extra} />
   );
+  /** Fill suggested region/district into an address (AddressHint only passes fields that are empty). */
+  const fill = (path: string) => (patch: { region?: string; district?: string }) => void updatePerson(clientId, person.id, nest(path, patch) as never);
   const noTin = !person.tin;
   return (
     <details className="card person" open={!person.firstName}>
@@ -58,6 +60,7 @@ export function PersonEditor(p: {
         {t('District*', 'residential.district')}
         <SelectField label="Region*" value={getPath(person, 'residential.region')} options={GHANA_REGIONS} onSave={save('residential.region')} error={p.issue(`${base}.residential.region`)} />
         {t('Digital address*', 'residential.digitalAddress', { placeholder: 'GA-123-4567' })}
+        <AddressHint address={person.residential} onFill={fill('residential')} />
       </div>
       {noTin && (
         <details className="sub">
@@ -111,6 +114,7 @@ export function PersonEditor(p: {
             {t('District*', 'occupationalAddress.district')}
             <SelectField label="Region*" value={getPath(person, 'occupationalAddress.region')} options={GHANA_REGIONS} onSave={save('occupationalAddress.region')} error={p.issue(`${base}.occupationalAddress.region`)} />
             {t('Digital address*', 'occupationalAddress.digitalAddress', { placeholder: 'GA-123-4567' })}
+            <AddressHint address={person.occupationalAddress} onFill={fill('occupationalAddress')} />
           </div>
         </>
       )}

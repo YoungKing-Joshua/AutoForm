@@ -5,7 +5,7 @@ import { BOP_CHOICES, SECTORS } from '../../schema/business';
 import { POSTAL_TYPES } from '../../schema/address';
 import { OWNERSHIP } from '../../schema/registration';
 import { personLabel } from '../../schema/person';
-import { CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
+import { AddressHint, CheckField, SelectField, TextArea, TextField, getPath, nest, type IssueFor } from './fields';
 
 const clean = (v: string) => (v.trim() === '' ? undefined : v);
 const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
@@ -36,6 +36,7 @@ export function RegistrationEditor({ doc, issue }: { doc: ClientDoc; issue: (pat
       {t('District*', `${base}.district`)}
       <SelectField label="Region*" value={getPath(reg, `${base}.region`)} options={GHANA_REGIONS} onSave={(v) => set(`${base}.region`, clean(v))} error={err(`${base}.region`)} />
       {t('Digital address*', `${base}.digitalAddress`, { placeholder: 'GA-123-4567' })}
+      <AddressHint address={getPath(reg, base)} onFill={(patch) => set(base, patch)} />
     </div>
   );
   const sectors = (reg.sectors as string[] | undefined) ?? [];

@@ -159,6 +159,26 @@ describe('reading a whole message', () => {
     expect(readMessage('First name: Yaa\nCity: Sunyani\nBusiness name: Hilltop Bakes').addressBeforePerson).toBe(false);
   });
 
+  it('suggests region and district from a digital address, marked for checking', () => {
+    const r = readMessage('Full name: Yaa Boakye\nDigital Address: AK-101-2020');
+    expect(r.people[0]!.fields.region).toMatchObject({ value: 'Ashanti', status: 'check', reason: expect.stringMatching(/Suggested from the digital address/) });
+    expect(r.people[0]!.fields.district).toMatchObject({ value: 'Kumasi Metropolitan District', status: 'check' });
+  });
+
+  it('never replaces a region or district the message gives; a disagreement is marked for checking', () => {
+    const agree = readMessage('Full name: Yaa Boakye\nDigital Address: AK-101-2020\nRegion: Ashanti\nDistrict: Kumasi');
+    expect(agree.people[0]!.fields.region).toMatchObject({ value: 'Ashanti', status: 'ok' });
+    expect(agree.people[0]!.fields.district).toMatchObject({ value: 'Kumasi', status: 'ok' });
+    const differ = readMessage('Full name: Yaa Boakye\nDigital Address: AK-101-2020\nRegion: Eastern');
+    expect(differ.people[0]!.fields.region).toMatchObject({ value: 'Eastern', status: 'check', reason: expect.stringMatching(/points to Ashanti/) });
+    expect(differ.people[0]!.fields.district).toMatchObject({ value: 'Kumasi Metropolitan District', status: 'check' });
+  });
+
+  it('suggests nothing from a digital address that is not valid', () => {
+    const r = readMessage('Full name: Yaa Boakye\nDigital Address: A5-101-2020');
+    expect(r.people[0]!.fields.region).toBeUndefined();
+  });
+
   it('reads Windows line endings the same as plain ones', () => {
     expect(readMessage(company.replace(/\n/g, '\r\n'))).toEqual(readMessage(company));
   });

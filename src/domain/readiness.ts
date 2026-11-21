@@ -6,6 +6,7 @@ import { personLabel, personSchema } from '../schema/person';
 import { registrationSchema } from '../schema/registration';
 import type { companySchema, soleProprietorshipSchema } from '../schema/registration';
 import type { ClientDoc, PersonDraft } from './client';
+import { checkAgainstTyped, suggestFromDigitalAddress } from './digitalAddress';
 import { tinFormGaps } from './tinForm';
 
 export interface Issue {
@@ -159,7 +160,26 @@ export function checkReadiness(doc: ClientDoc): Readiness {
     });
   }
 
-  // 4. People added but not used
+  // 4. Region or district that disagree with the address's own digital address (advice only, never changed)
+  const addressCheck = (path: string, a: unknown, who?: string) => {
+    const addr = (a ?? {}) as { digitalAddress?: string; region?: string; district?: string };
+    const s = suggestFromDigitalAddress(addr.digitalAddress);
+    const mismatch = s && checkAgainstTyped(s, addr).mismatch;
+    if (mismatch) warnings.push({ path, message: mismatch, ...(who ? { who } : {}) });
+  };
+  for (const [id, roleList] of roles) {
+    const person = byId.get(id);
+    if (!person) continue;
+    const idx = doc.people.findIndex((p) => p.id === id);
+    const who = `${roleList.join(' + ')}: ${personLabel(person)}`;
+    addressCheck(`people[${idx}].residential.region`, person.residential, who);
+    if (roleList.some((r) => r.startsWith('Director'))) addressCheck(`people[${idx}].occupationalAddress.region`, person.occupationalAddress, who);
+  }
+  addressCheck('registration.registeredOffice.region', reg.registeredOffice);
+  if (reg.principalSameAsRegistered === false) addressCheck('registration.principalPlace.region', reg.principalPlace);
+  if (doc.kind === 'company') addressCheck('registration.auditor.address.region', reg.auditor?.address);
+
+  // 5. People added but not used
   doc.people.forEach((p, i) => {
     if (!roles.has(p.id)) {
       warnings.push({

@@ -2,6 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { companyClient, person, soleClient } from '../test/fixtures';
 import { checkReadiness } from './readiness';
 
+describe('checkReadiness: address against its digital address', () => {
+  it('warns (never errors) when the region disagrees with the digital address, and leaves the value alone', () => {
+    const c = soleClient();
+    c.people[0]!.residential = { ...c.people[0]!.residential, digitalAddress: 'AK-101-2020', region: 'Eastern' };
+    const r = checkReadiness(c);
+    expect(r.warnings).toContainEqual(expect.objectContaining({ path: 'people[0].residential.region', message: expect.stringMatching(/region is Eastern.*points to Ashanti/) }));
+    expect(r.errors.some((e) => /points to/.test(e.message))).toBe(false);
+    expect(c.people[0]!.residential.region).toBe('Eastern');
+  });
+  it('says nothing when they agree', () => {
+    const c = soleClient();
+    c.people[0]!.residential = { ...c.people[0]!.residential, digitalAddress: 'AK-101-2020', region: 'Ashanti', district: 'Kumasi' };
+    expect(checkReadiness(c).warnings.some((w) => /points to|listed as/.test(w.message))).toBe(false);
+  });
+});
+
 describe('checkReadiness: sole proprietorship', () => {
   it('passes a complete client', () => {
     const r = checkReadiness(soleClient());

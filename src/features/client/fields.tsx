@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { checkAgainstTyped, suggestFromDigitalAddress } from '../../domain/digitalAddress';
 import type { Issue } from '../../domain/readiness';
 
 /** Build a nested object from a dotted path: nest('a.b', 1) -> { a: { b: 1 } }. */
@@ -75,6 +76,32 @@ export function SelectField(p: {
         ))}
       </select>
     </Field>
+  );
+}
+
+/**
+ * Under an address: what its digital address says about the region and district. "Use this" fills only the
+ * empty fields; a typed value that disagrees is pointed out and never changed.
+ */
+export function AddressHint({ address, onFill }: { address: unknown; onFill: (patch: { region?: string; district?: string }) => void }) {
+  const a = (address ?? {}) as { digitalAddress?: string; region?: string; district?: string };
+  const s = suggestFromDigitalAddress(a.digitalAddress);
+  if (!s) return null;
+  const c = checkAgainstTyped(s, a);
+  const canFill = Object.keys(c.fill).length > 0;
+  if (!canFill && !c.mismatch) return null;
+  return (
+    <div className={`addr-hint ${c.mismatch ? 'warn' : ''}`}>
+      {canFill && (
+        <p>
+          <strong>From the digital address:</strong> {s.note}{' '}
+          <button className="ghost small" onClick={() => onFill(c.fill)}>
+            Use this{c.fill.region && c.fill.district ? ' region and district' : c.fill.region ? ' region' : ' district'}
+          </button>
+        </p>
+      )}
+      {c.mismatch && <p>{c.mismatch}</p>}
+    </div>
   );
 }
 
