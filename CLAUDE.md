@@ -30,7 +30,7 @@ Vite 8, React 19, TypeScript 7 (strict), Zod 4, Dexie 4 (IndexedDB), pdf-lib (fi
 
 Typecheck and tests must pass before any task is called done.
 
-## 4. How we got here (phases 1 to 12, all done)
+## 4. How we got here (phases 1 to 13, all done)
 
 The project was built in phases, delivered as text bundles and unpacked into the repo. The bundles are kept in `previous phases/` (`phase1.txt` ... `phase10.txt`); to rebuild, run `node unpack.mjs "previous phases/phase1.txt" ... "previous phases/phase10.txt"` from the project folder, in order (later files overwrite earlier ones). The blank PDFs are not in the bundles. The project has been a git repository since the commit "baseline" (2026-11-21, after phase 10 and the 26A/26C page fix); from then on, git history, `docs/PROGRESS.md` and the README are the record. Grouping of the early phases is approximate.
 
@@ -43,6 +43,7 @@ The project was built in phases, delivered as text bundles and unpacked into the
 - **Print pack (phase 10):** print several forms in one go, in filing order, with the page range of each form.
 - **Redesign and sample (phase 11):** home screen (start a client, paste placeholder, try a sample, client list with plain status), client page as four guided steps (people, business details, check before printing, print), Settings screen (backup, spreadsheet import, sample removal, Advanced → calibration). Screens are addressed by URL hash (`src/lib/route.ts`), no router library. Sample clients carry the optional `ClientDoc.sample` flag and get their own person ids (`src/db/samples.ts`). Everyday wording for readiness lives in `src/domain/plainStatus.ts` (display only; `checkReadiness` is unchanged). No mapping or printing logic changed.
 - **Paste and understand (phase 12):** `#/paste` reads a pasted WhatsApp message with rules only (`src/import/message.ts`): cleans forward headers, bullets, bold marks and emojis; skips the details-request template; matches labels through one dictionary shared with the spreadsheet import (`src/import/columns.ts` spellings plus message-only labels in `src/import/labels.ts`); splits people on a repeated detail or a new forward; checks each value with the existing normalisers and schema and marks it ok / check / not valid with a reason. The review screen (`src/features/paste/PastePage.tsx`) shows every value for editing, lists lines not understood, offers optional roles, and leaves out duplicates by Ghana Card. `src/import/commitMessage.ts` creates the draft client only when the user taps "Create client". Tests: unit tests with invented values, and structure-only tests on the four real-message fixtures.
+- **Documents (phase 13):** the paste screen also takes a file (picker or drop). `src/import/documents.ts` turns Word (.docx, via the small unzipper `src/import/zip.ts` using the browser's DecompressionStream, no new library), text-based PDF (pdf.js text in reading order plus filled-in form fields), Excel (.xlsx via the existing `readTable`), CSV and text files into text for `readMessage`, so the review screen is unchanged. Scanned PDFs, photos, old/unsupported formats and protected or damaged files raise `DocumentProblem` with plain advice; nothing is guessed. The pdf.js worker (`.mjs`) is now in the offline cache (`vite.config.ts`), which also fixes the calibration tool's PDF view offline.
 
 Lessons learned that matter for any future work:
 
@@ -52,11 +53,10 @@ Lessons learned that matter for any future work:
 - Signatures are keyed by person id across all clients, so person ids must be unique app-wide. The built-in samples in `src/forms/sample.ts` reuse `p1`..`p3`; `src/db/samples.ts` renames them per sample before storing.
 - The 26A and 26C blanks contain the form twice (page 2 is a copy of page 1), so they set `pages: [0]` and print one page per director. Check every new blank for duplicate or instruction pages.
 
-## 5. Where we are going (phases 13 to 16)
+## 5. Where we are going (phases 14 to 16)
 
-Direction, not a script. Detailed prompts are in `docs/prompt.md`. Phases 11 (redesign and sample) and 12 (paste and understand) are done; see section 4.
+Direction, not a script. Detailed prompts are in `docs/prompt.md`. Phases 11 (redesign and sample), 12 (paste and understand) and 13 (documents) are done; see section 4.
 
-- **13. Documents:** the same reader for Word, text-based PDF, text and Excel files. Extract the text and feed it to `readMessage` so the review screen is reused unchanged.
 - **14. Digital address help:** suggest region and district from a Ghana Post GPS code; an optional online lookup for town, which must fail gracefully.
 - **15. Polish:** phone testing, signature capture flow (photo, background removal, adjust), installability, a short plain-language user guide.
 - **16. Later, only after asking the owner:** OCR for scanned photos, handwriting-style fonts.
@@ -116,6 +116,8 @@ Inside the guardrails you are trusted to decide. Treat the roadmap as direction,
 - Paste reader: when a sole proprietor's address comes with the business details (before any personal details), it is taken as both the home and the business address, with a visible tick the user can remove. Unconfirmed whether such addresses are usually the business or the home.
 - Paste reader: in a sole proprietor's message the phone, email and box number are taken as the owner's and copied to the business contact and postal address.
 - The paste reader has been tested on four real messages only; new message styles will need new label spellings or template lines.
+- Document reading has been tested only on files built in the tests (invented details), not on real client documents. Real Word files with text boxes, headers or unusual layouts, and PDFs whose text is drawn out of order, may read less well. A PDF counts as scanned when a page has under 15 letters of text.
+- A spreadsheet in the client-template layout dropped on the paste screen is read as people of one registration (with a pointer to the spreadsheet import for one client per row).
 
 ## 11. Forms in `public/forms/`
 

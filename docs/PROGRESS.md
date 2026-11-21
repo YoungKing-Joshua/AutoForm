@@ -175,3 +175,40 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 - The review screen at phone width: badges, reasons, the sticky "Create client" bar, the role ticks.
 - Paste each of your real messages and check that the flagged items and reasons make sense to you, especially the business digital addresses marked Not valid and the names marked "check the order".
 - Whether the sole-proprietor address in your form is normally the business address (the tick defaults to on in that case).
+
+---
+
+## 2026-11-21: phase 13, documents
+
+**Done**
+- `src/import/documents.ts`: `extractText` turns a client's file into text for the paste reader, so a file gives the same review screen as a pasted message.
+  - **Word (.docx):** paragraphs become lines, table rows become "label, tab, value" lines (each cell kept on one line), and tabs and line breaks are kept. Deleted tracked changes and field codes are dropped, and XML entities are decoded.
+  - **PDF:** pdf.js text items are grouped into lines top to bottom; a wide gap becomes a tab. Filled-in form fields are added as "Field: value".
+  - **Excel (.xlsx), via the existing `readTable`, and CSV** (quotes, commas inside quotes, semicolon files): a template-shaped sheet becomes "Heading: value" blocks per row; a label/value sheet becomes one line per row.
+  - **Text:** UTF-8 with or without BOM, and UTF-16 with BOM.
+- **Honest refusals (`DocumentProblem`, with plain advice):**
+  - a PDF with no readable text (scan or photo);
+  - photos;
+  - old .doc/.xls and .odt/.rtf/.pages files;
+  - password-protected or damaged files, empty files, files over 20 MB, and unknown binary files.
+  - A PDF where only some pages are scanned is read, and the scanned pages are named.
+- `src/import/zip.ts`: a minimal ZIP reader (stored and deflated entries) using the browser's own `DecompressionStream`, so no new library.
+- Paste screen: a "Choose a file…" button and a drop zone (the whole page). A readable file's text fills the box and is read straight away; the review screen says which file it came from and shows any notes. A problem file shows its message instead. The home button now reads "Paste details or add a file".
+- `vite.config.ts`: `.mjs` added to the offline cache list. The pdf.js worker had never been cached, so PDFs could not be read offline, and the calibration tool's PDF view had the same old problem. Checked in the build: the worker is now in `dist/sw.js`.
+- Tests: `src/import/documents.test.ts` (20). They build real files in memory with invented details: Word files (stored and deflated), PDFs made with pdf-lib (text, image-only scan, mixed, filled-in form field, damaged), an Excel workbook, CSV and text. They read them end to end through `readMessage`, and check every refusal message.
+- README (files section, layout) and CLAUDE.md sections 4, 5 and 10 updated. Searched the new files for any detail from the real messages: none.
+
+**Assumptions**
+- A PDF page with fewer than 15 letters of text counts as scanned.
+- A spreadsheet in the client-template layout dropped here is read as the people of one registration, with a note pointing to the spreadsheet import for one client per row.
+- Reading `.docx` only needs `word/document.xml`; text in headers, footers, text boxes and comments is not read.
+
+**Results**
+- Typecheck: pass.
+- Tests: 263/263 pass (27 files). First run of the new file: 18/20. The two failures were a real bug: each Word table cell's own paragraph split "label | value" onto two lines. That is fixed (cells joined first), and all 20 now pass. Also removed a pdf.js option the test's types did not know.
+- Build: pass (warning: chunks over 500 kB as before, plus two harmless notes that `pdfRender.ts` and `xlsx.ts` are also loaded statically elsewhere, so the dynamic imports in `documents.ts` don't split them out).
+
+**Check by eye**
+- Drop or choose a real Word, PDF and Excel file from a client and see whether the details land in the right fields. Nothing real was available to test with.
+- The paste screen with the new file button, drop highlight and problem message, at phone width.
+- Offline: after `npm run build` and `npm run preview`, load the app once, go offline, and read a PDF.

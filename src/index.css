@@ -159,5 +159,8 @@ textarea { font: inherit; }
 .choice.radio { flex-direction: row; align-items: center; gap: 10px; min-height: 52px; cursor: pointer; }
 .choice.radio.on { background: var(--green-soft); }
 .choice.radio input { width: 20px; height: 20px; min-height: 0; }
+.drop-area { border-radius: 14px; outline: 2px dashed transparent; outline-offset: 6px; transition: outline-color 0.15s; }
+.drop-area.dragging { outline-color: var(--green); background: var(--green-soft); }
+.notice-bad { background: var(--bad-soft); border-color: #f1b8b2; color: var(--text); }
 .sticky-actions { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0; border-top: 1px solid var(--line); margin-top: 12px; }
 .sig-img { max-height: 56px; max-width: 220px; background: repeating-conic-gradient(#eee 0 25%, #fff 0 50%) 0 0 / 12px 12px; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }

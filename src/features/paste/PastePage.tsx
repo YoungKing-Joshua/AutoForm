@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/db';
 import { things } from '../../domain/plainStatus';
 import { commitReviewed, markDuplicatePeople, startReview, type Reviewed, type Roles } from '../../import/commitMessage';
+import { ACCEPT, DocumentProblem, extractText, KIND_NAMES, type ExtractedText } from '../../import/documents';
 import {
   BUSINESS_KEYS, FIELD_LABELS, PERSON_KEYS, checkValue, readMessage,
   type BusinessKey, type FieldKey, type FieldStatus, type ReadField, type ReadResult,
@@ -27,17 +28,52 @@ export function PastePage() {
   const [review, setReview] = useState<Reviewed>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  /** The file the text came from, if any, and what to know about how it was read. */
+  const [source, setSource] = useState<{ name: string } & ExtractedText>();
+  const [fileProblem, setFileProblem] = useState<string>();
+  const [reading, setReading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const cards = useLiveQuery(async () => {
     const m = new Map<string, string>();
     for (const c of await db.clients.toArray()) for (const p of c.people) if (p.ghanaCard) m.set(p.ghanaCard, c.label);
     return m;
   }, []);
 
-  function onRead() {
-    const r = readMessage(text);
+  function readText(t: string) {
+    const r = readMessage(t);
     setRead(r);
     setReview(markDuplicatePeople(startReview(r), cards ?? new Map()));
     setError(undefined);
+  }
+
+  function onRead() {
+    if (source && source.text !== text) setSource(undefined); // edited after loading: it is now pasted text
+    readText(text);
+  }
+
+  async function onFile(file: File) {
+    setFileProblem(undefined);
+    setReading(true);
+    try {
+      const r = await extractText({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+      setText(r.text);
+      setSource({ name: file.name, ...r });
+      readText(r.text);
+    } catch (e) {
+      setSource(undefined);
+      setFileProblem(e instanceof DocumentProblem ? e.message : `“${file.name}” could not be read. Copy the details and paste them instead.`);
+    } finally {
+      setReading(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    const f = e.dataTransfer.files[0];
+    if (f) void onFile(f);
   }
 
   function startAgain() {
@@ -58,19 +94,28 @@ export function PastePage() {
 
   if (!read || !review) {
     return (
-      <>
+      <div
+        className={`drop-area ${dragging ? 'dragging' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+      >
         <BackLink to={{ page: 'home' }} label="Home" />
-        <h1 className="page-title">Paste details</h1>
+        <h1 className="page-title">Paste details or add a file</h1>
         <label className="fld big-fld">
           Paste the client's message here. Several messages pasted together are fine.
-          <textarea className="paste-box" value={text} onChange={(e) => setText(e.target.value)} rows={12} autoFocus
+          <textarea className="paste-box" value={text} onChange={(e) => setText(e.target.value)} rows={12}
             placeholder="Full Name: …&#10;Date of Birth: …&#10;Ghana Card Number: …" />
         </label>
         <div className="row">
-          <button disabled={!text.trim()} onClick={onRead}>Read the details</button>
+          <button disabled={!text.trim() || reading} onClick={onRead}>Read the details</button>
+          <button className="ghost" disabled={reading} onClick={() => fileRef.current?.click()}>{reading ? 'Reading the file…' : 'Choose a file…'}</button>
+          <input ref={fileRef} type="file" hidden accept={ACCEPT} onChange={(e) => e.target.files?.[0] && void onFile(e.target.files[0])} />
         </div>
+        <p className="meta">A Word document, PDF, Excel or text file works too: choose it, or drop it on this page. Scanned papers and photos cannot be read yet.</p>
+        {fileProblem && <p className="card notice-bad">{fileProblem}</p>}
         <p className="meta">Nothing is saved until you check the details and tap “Create client”. Everything stays on this device.</p>
-      </>
+      </div>
     );
   }
 
@@ -94,6 +139,10 @@ export function PastePage() {
       <BackLink to={{ page: 'home' }} label="Home" />
       <h1 className="page-title">Check the details</h1>
       <section className="card summary">
+        {source && (
+          <p className="meta">Read from “{source.name}” ({KIND_NAMES[source.kind]}).</p>
+        )}
+        {source?.notes.map((n) => <p key={n} className="warn">{n}</p>)}
         <p className="big-msg">
           Found: {review.kind === 'company' ? 'a company' : 'a sole proprietor'} · {review.people.length} {review.people.length === 1 ? 'person' : 'people'}
           {hasBusiness ? ' · business details' : ''}
