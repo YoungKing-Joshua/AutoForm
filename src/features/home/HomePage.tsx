@@ -54,9 +54,9 @@ export function HomePage() {
             Start a new client
             <small>A company or a sole proprietor</small>
           </button>
-          <button className="big ghost" disabled title="Coming soon">
+          <button className="big ghost" onClick={() => go({ page: 'paste' })}>
             Paste details from WhatsApp
-            <small>Coming soon</small>
+            <small>Paste a client's message; you check everything before it is saved</small>
           </button>
           <button className="big ghost" disabled={busy} onClick={trySample}>
             Try a sample client

@@ -1,0 +1,2 @@
+# Client-message fixtures must stay byte for byte as written (Windows line endings included).
+src/import/fixtures/*.txt -text

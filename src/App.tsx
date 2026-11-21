@@ -3,6 +3,7 @@ import { CalibratePage } from './features/calibrate/CalibratePage';
 import { ClientPage } from './features/client/ClientPage';
 import { HomePage } from './features/home/HomePage';
 import { ImportPage } from './features/import/ImportPage';
+import { PastePage } from './features/paste/PastePage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { BackLink } from './features/ui';
 import { go, parseRoute } from './lib/route';
@@ -22,7 +23,9 @@ export function App() {
   const route = useRoute();
   return (
     <div className={`wrap ${route.page === 'calibrate' ? 'wide' : ''}`}>
-      {route.page === 'client' ? (
+      {route.page === 'paste' ? (
+        <PastePage />
+      ) : route.page === 'client' ? (
         <ClientPage id={route.id} onBack={() => go({ page: 'home' })} />
       ) : route.page === 'settings' ? (
         <SettingsPage />

@@ -7,6 +7,7 @@ describe('screen addresses', () => {
     expect(parseRoute('#/')).toEqual({ page: 'home' });
     expect(parseRoute('#/nonsense')).toEqual({ page: 'home' });
     expect(parseRoute('#/client')).toEqual({ page: 'home' });
+    expect(parseRoute('#/paste')).toEqual({ page: 'paste' });
     expect(parseRoute('#/settings')).toEqual({ page: 'settings' });
     expect(parseRoute('#/settings/import')).toEqual({ page: 'import' });
     expect(parseRoute('#/settings/calibrate')).toEqual({ page: 'calibrate' });
@@ -14,7 +15,7 @@ describe('screen addresses', () => {
 
   it('round-trips every route, including client ids that need escaping', () => {
     const routes: Route[] = [
-      { page: 'home' }, { page: 'settings' }, { page: 'import' }, { page: 'calibrate' },
+      { page: 'home' }, { page: 'paste' }, { page: 'settings' }, { page: 'import' }, { page: 'calibrate' },
       { page: 'client', id: 'sample-co' }, { page: 'client', id: 'a/b c' },
     ];
     for (const r of routes) expect(parseRoute(href(r))).toEqual(r);

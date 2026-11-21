@@ -30,7 +30,7 @@ Vite 8, React 19, TypeScript 7 (strict), Zod 4, Dexie 4 (IndexedDB), pdf-lib (fi
 
 Typecheck and tests must pass before any task is called done.
 
-## 4. How we got here (phases 1 to 11, all done)
+## 4. How we got here (phases 1 to 12, all done)
 
 The project was built in phases, delivered as text bundles and unpacked into the repo. The bundles are kept in `previous phases/` (`phase1.txt` ... `phase10.txt`); to rebuild, run `node unpack.mjs "previous phases/phase1.txt" ... "previous phases/phase10.txt"` from the project folder, in order (later files overwrite earlier ones). The blank PDFs are not in the bundles. The project has been a git repository since the commit "baseline" (2026-11-21, after phase 10 and the 26A/26C page fix); from then on, git history, `docs/PROGRESS.md` and the README are the record. Grouping of the early phases is approximate.
 
@@ -42,6 +42,7 @@ The project was built in phases, delivered as text bundles and unpacked into the
 - **Tax registration (phase 9):** the GRA TIN form, one per person without a TIN.
 - **Print pack (phase 10):** print several forms in one go, in filing order, with the page range of each form.
 - **Redesign and sample (phase 11):** home screen (start a client, paste placeholder, try a sample, client list with plain status), client page as four guided steps (people, business details, check before printing, print), Settings screen (backup, spreadsheet import, sample removal, Advanced → calibration). Screens are addressed by URL hash (`src/lib/route.ts`), no router library. Sample clients carry the optional `ClientDoc.sample` flag and get their own person ids (`src/db/samples.ts`). Everyday wording for readiness lives in `src/domain/plainStatus.ts` (display only; `checkReadiness` is unchanged). No mapping or printing logic changed.
+- **Paste and understand (phase 12):** `#/paste` reads a pasted WhatsApp message with rules only (`src/import/message.ts`): cleans forward headers, bullets, bold marks and emojis; skips the details-request template; matches labels through one dictionary shared with the spreadsheet import (`src/import/columns.ts` spellings plus message-only labels in `src/import/labels.ts`); splits people on a repeated detail or a new forward; checks each value with the existing normalisers and schema and marks it ok / check / not valid with a reason. The review screen (`src/features/paste/PastePage.tsx`) shows every value for editing, lists lines not understood, offers optional roles, and leaves out duplicates by Ghana Card. `src/import/commitMessage.ts` creates the draft client only when the user taps "Create client". Tests: unit tests with invented values, and structure-only tests on the four real-message fixtures.
 
 Lessons learned that matter for any future work:
 
@@ -51,12 +52,11 @@ Lessons learned that matter for any future work:
 - Signatures are keyed by person id across all clients, so person ids must be unique app-wide. The built-in samples in `src/forms/sample.ts` reuse `p1`..`p3`; `src/db/samples.ts` renames them per sample before storing.
 - The 26A and 26C blanks contain the form twice (page 2 is a copy of page 1), so they set `pages: [0]` and print one page per director. Check every new blank for duplicate or instruction pages.
 
-## 5. Where we are going (phases 12 to 16)
+## 5. Where we are going (phases 13 to 16)
 
-Direction, not a script. Detailed prompts are in `docs/prompt.md`. Phase 11 (redesign and sample) is done; see section 4.
+Direction, not a script. Detailed prompts are in `docs/prompt.md`. Phases 11 (redesign and sample) and 12 (paste and understand) are done; see section 4.
 
-- **12. Paste and understand:** the home screen already has a greyed-out "Paste details from WhatsApp" button to switch on; paste a WhatsApp message, the app recognises the details, shows them for review and correction, then creates the client.
-- **13. Documents:** the same reader for Word, text-based PDF, text and Excel files.
+- **13. Documents:** the same reader for Word, text-based PDF, text and Excel files. Extract the text and feed it to `readMessage` so the review screen is reused unchanged.
 - **14. Digital address help:** suggest region and district from a Ghana Post GPS code; an optional online lookup for town, which must fail gracefully.
 - **15. Polish:** phone testing, signature capture flow (photo, background removal, adjust), installability, a short plain-language user guide.
 - **16. Later, only after asking the owner:** OCR for scanned photos, handwriting-style fonts.
@@ -90,7 +90,7 @@ Inside the guardrails you are trusted to decide. Treat the roadmap as direction,
 
 - If you see a better approach than the one suggested, say so briefly and proceed with the better one, unless it touches a guardrail, in which case ask.
 - If something is missing or unclear, choose a sensible default, write down the assumption, and carry on. Stop and ask only for things that are costly to undo or depend on facts only the owner has (real client messages, legal thresholds, how a paper form is actually used).
-- Start each phase with a short plan and wait for the owner's go. Large changes and new files need a go-ahead; small fixes to existing files do not.
+- **Work through each step without waiting for approval** (owner's instruction, 2026-11-21). Do not wait for a "go" on plans, new files or large changes: build the whole step, run typecheck, tests and build, commit it, and log it in `docs/PROGRESS.md`. Stop and ask only when something touches the guardrails in section 7, needs a decision only the owner can make (real client messages, legal facts, how a paper form is used), or you hit a real problem you cannot resolve. Say briefly what you are about to do so the owner can follow along.
 - Match existing code style. Add or update a test for every behaviour change.
 - When delivering code outside the repo, give one TXT with each file's path followed by its code.
 - When you finish a phase, update sections 4 and 5 of this file and the open assumptions below.
@@ -99,7 +99,8 @@ Inside the guardrails you are trusted to decide. Treat the roadmap as direction,
 ## 9. Recognising pasted or uploaded details (phases 12-13)
 
 - Rule-based and offline by default. No AI service unless the owner agrees.
-- Real client messages, anonymised, go in `src/import/fixtures/` as test fixtures (the folder does not exist yet). Ask the owner for two or three before building the reader, and keep them passing as it evolves.
+- Real client messages, anonymised, are the test fixtures in `src/import/fixtures/` (four files, copied byte for byte from the owner's `samples.txt`, which is git-ignored; `.gitattributes` keeps their line endings). Keep them passing as the reader evolves, and never edit their text.
+- **Fixture details are never reused.** Use the messages only to learn the formats. Never copy any name, number, address, email, place or other detail from them (or from `samples.txt`) into sample data, examples, tests, documentation or code. Always invent fresh values. Tests on the fixtures assert structure (how many people, which fields were recognised, what was flagged and why), not the values themselves.
 - Reuse the existing normalisers rather than writing new ones: Ghana Card, phone and TIN in `src/schema/common.ts` (`normalizeGhanaCard`, `normalizePhone`, `normalizeTin`); dates in `src/import/parse.ts` (`parseDate`) and `src/lib/format.ts`; names in `src/lib/names.ts`. Share one alias dictionary for labels across paste, documents and spreadsheet import, starting from the spreadsheet column headers in `src/import/columns.ts`.
 - Show every recognised value on a review screen with its label, let the user edit, and list lines that were not understood.
 
@@ -111,6 +112,10 @@ Inside the guardrails you are trusted to decide. Treat the roadmap as direction,
 - Some forms and instruction pages are only partly exercised by real use.
 - Phase 11 layout has been built for phone width but not yet tried on a real phone (phase 15 does that).
 - The everyday wording in `src/domain/plainStatus.ts` covers the fields readiness checks today; a field it does not know shows the original message rather than a guess. New readiness rules should add their field name there.
+- Paste reader: "Limited by shares / guarantee" is read as a company limited by shares (the only company type the app fills); a mother's maiden name goes into "Mother's full name" marked Check; roles are never ticked automatically. All three are the owner's chosen defaults (2026-11-21).
+- Paste reader: when a sole proprietor's address comes with the business details (before any personal details), it is taken as both the home and the business address, with a visible tick the user can remove. Unconfirmed whether such addresses are usually the business or the home.
+- Paste reader: in a sole proprietor's message the phone, email and box number are taken as the owner's and copied to the business contact and postal address.
+- The paste reader has been tested on four real messages only; new message styles will need new label spellings or template lines.
 
 ## 11. Forms in `public/forms/`
 

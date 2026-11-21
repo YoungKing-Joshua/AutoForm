@@ -136,4 +136,28 @@ button.link { background: none; border: 0; color: var(--green); text-decoration:
 .worth-checking { margin-top: 10px; }
 .worth-checking summary, .more summary, details.sub > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; }
 .more { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 8px; }
+/* ---- phase 12: paste and review ---- */
+textarea { font: inherit; }
+.paste-box { width: 100%; min-height: 220px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; color: var(--text); resize: vertical; }
+.row.between { justify-content: space-between; }
+.person-review header h2 { margin: 0; }
+.person-review.left-out { opacity: 0.7; }
+.review-field { display: grid; gap: 2px; margin: 10px 0; }
+.review-label { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.review-input { display: flex; gap: 8px; align-items: center; }
+.review-input input { flex: 1; min-width: 0; }
+.review-field.check input { border-color: #e2c26b; background: var(--warn-soft); }
+.review-field.invalid input { border-color: var(--bad); background: var(--bad-soft); }
+.badge-status { flex: none; font-size: 0.78rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+.badge-status.ok { background: var(--green-soft); color: var(--green); }
+.badge-status.check { background: var(--warn-soft); color: var(--warn); }
+.badge-status.invalid { background: var(--bad-soft); color: var(--bad); }
+.review-reason { font-size: 0.82rem; color: var(--muted); }
+.review-field.check .review-reason { color: var(--warn); }
+.review-field.invalid .review-reason { color: var(--bad); }
+.roles { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+.choice.radio { flex-direction: row; align-items: center; gap: 10px; min-height: 52px; cursor: pointer; }
+.choice.radio.on { background: var(--green-soft); }
+.choice.radio input { width: 20px; height: 20px; min-height: 0; }
+.sticky-actions { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0; border-top: 1px solid var(--line); margin-top: 12px; }
 .sig-img { max-height: 56px; max-width: 220px; background: repeating-conic-gradient(#eee 0 25%, #fff 0 50%) 0 0 / 12px 12px; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }

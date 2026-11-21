@@ -2,3 +2,5 @@ node_modules
 dist
 dev-dist
 *.local
+# The owner's client messages (details altered). Only the fixtures in src/import/fixtures/ are kept in git.
+samples.txt

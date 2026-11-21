@@ -106,3 +106,72 @@ One entry per task, newest last. Each entry: date, what was done, assumptions, t
 
 **Check by eye**
 - Still open from phase 11: the new layout at phone width, checkboxes and the calibration list, and the step 3 wording.
+
+---
+
+## 2026-11-21: phase 12 preparation, client-message fixtures
+
+**Done**
+- Copied the owner's `samples.txt` (client messages, details altered) byte for byte into four fixtures in `src/import/fixtures/`: `sole-labelled-form.txt`, `company-three-people-forwarded.txt`, `company-person-dash-bullets.txt` and `company-person-spaced-bullets.txt`. A script checked that each one is an exact copy of its part of the original (Windows line endings kept).
+- `.gitignore`: added `samples.txt`. New `.gitattributes`: git leaves the fixtures' bytes and line endings alone.
+- CLAUDE.md section 9: the fixtures rule. Details from the messages are never reused in sample data, examples, tests, documentation or code; tests on fixtures assert structure, not values.
+- Wrote the phase 12 plan (not started; waiting for the owner's go).
+
+**Assumptions**
+- The paste holds four separate messages (one sole-proprietor form, and three forwards of the company template, the first with three people), so it became four fixtures.
+- The fixtures are committed to git (CLAUDE.md section 9 asks for them in the repo); only `samples.txt` is ignored.
+
+**Results**
+- Typecheck, tests and build not run: no code changed (text fixtures, ignore/attribute files and CLAUDE.md only).
+
+**Check by eye**
+- None.
+
+---
+
+## 2026-11-21: phase 12, paste and understand
+
+**Done**
+- CLAUDE.md section 8: at the owner's instruction, steps are now built, checked, committed and logged without waiting for plan approval; stop only for guardrails, owner-only decisions or unresolvable problems.
+- Reader `src/import/message.ts` (rules only, offline):
+  - Cleans WhatsApp forward headers (desktop and phone formats), bullets, *bold*/_italic_ marks, emojis, invisible characters and curly quotes.
+  - Skips the details-request template's headings and instructions and counts them.
+  - Reads the registration type from headings like "Sole proprietorship…" or "Limited by shares / guarantee…"; otherwise it guesses from the number of people and says so.
+  - Matches labels however they are spelt or punctuated, including no separator at all and bracketed explanations. A label with no value takes the next line, marked Check.
+  - Starts a new person on a repeated detail or a new forward. Merges business details repeated across messages and flags disagreements.
+  - Checks each value with the existing normalisers and schema (`normalizeGhanaCard`, `normalizePhone`, `normalizeTin`, `normalizeDigitalAddress`, `parseDate`, `parseRegion`, `splitFullName`): ok / check / not valid, each with a reason.
+  - Drops "None" answers, takes remarks in brackets out of values (and says so), splits two phone numbers on one line, and pulls a digital address out of a longer text (marked Check). Lists every line it could not place.
+- Shared label dictionary: added message spellings to the spreadsheet columns in `src/import/columns.ts`; message-only labels (first/middle/last name, business activities, ownership, part rented, revenue, employees, mother's maiden name) are in the new `src/import/labels.ts`. The spreadsheet import uses the wider list too. Its existing tests pass unchanged.
+- `src/import/commitMessage.ts`: builds the review state and creates the draft client only on "Create client".
+  - Sole proprietor: proprietor, business name, activities, ownership, part rented, revenue, employees, contact and postal box from the person; home address as the business address when ticked.
+  - Company: company name with "Ltd"/"Limited" split into the ending tick, business digital address, and roles only where ticked.
+  - Values still wrong are saved as typed so the client page flags them. People whose Ghana Card is already in the app or repeated in the paste are left out by default, with the reason shown.
+- Review screen `src/features/paste/PastePage.tsx` (`#/paste`, the home button is now on):
+  - Paste box; a summary of what was found and how much to check; the registration type with its reason and a switch.
+  - Business and per-person fields, each editable with a ✓ / Check / Not valid badge and reason that update as you type.
+  - "Leave out" per person, optional role ticks for companies with a Form 3 limit warning, "Not understood" lines, and a count of skipped template lines.
+  - Create client / Start again.
+- `parse.ts`: `parseGender` and `parseTitle` are now exported, for reuse.
+- Tests added:
+  - `src/import/message.test.ts` (30), with invented values only;
+  - `src/import/fixtures.test.ts` (14), structure only on the four real messages, including creating a client from each;
+  - `src/import/commitMessage.test.ts` (11);
+  - two route cases.
+- Checked that no name, number, place or address from the real messages appears anywhere outside `src/import/fixtures/` (search of all tracked files, apart from the old phase bundles and the PDFs).
+- README (paste section, layout) and CLAUDE.md sections 4, 5 and 10 updated.
+
+**Assumptions**
+- The owner's three defaults: "Limited by shares / guarantee" is a company with shares; a mother's maiden name goes into "Mother's full name" marked Check; roles are never ticked automatically.
+- A sole proprietor's address that comes with the business details is taken as the business address too (a visible tick, on by default in that case only).
+- In a sole proprietor's message the phone, email and box number belong to the owner and are copied to the business contact and postal address.
+- A person whose Ghana Card is already saved is left out by default, as in the spreadsheet import.
+
+**Results**
+- Typecheck: pass.
+- Tests: 243/243 pass (26 files): the 242 from the first full run plus the end-to-end fixture test added after it, which passed in its own run. All the new tests passed on their first run, except one wrong expectation in my own new test (a 9-digit phone case), which I rewrote before running.
+- Build: pass (warning: chunks over 500 kB, as before).
+
+**Check by eye**
+- The review screen at phone width: badges, reasons, the sticky "Create client" bar, the role ticks.
+- Paste each of your real messages and check that the flagged items and reasons make sense to you, especially the business digital addresses marked Not valid and the names marked "check the order".
+- Whether the sole-proprietor address in your form is normally the business address (the tick defaults to on in that case).

@@ -51,6 +51,10 @@ src/forms/               one folder per form: key list + values builder
 src/features/home/       home screen: start a client, try a sample, client list with plain status
 src/features/client/     the client page (four guided steps) and its editors
 src/features/settings/   backup, spreadsheet import, sample removal, calibration (Advanced)
+src/features/paste/      paste a message, check what was read, create the client
+src/import/message.ts    the paste reader (rules only, offline); labels.ts = shared label dictionary
+src/import/commitMessage.ts  creates the draft client from the reviewed details
+src/import/fixtures/     real client messages (details altered) used as test fixtures; never reuse their details
 src/features/calibrate/  the "Calibrate forms" screen
 src/domain/plainStatus.ts  readiness and status in everyday words (display only; rules stay in readiness.ts)
 src/db/samples.ts        add / remove the sample clients
@@ -75,12 +79,24 @@ Open **Settings → Advanced → Calibrate forms**, pick a field on the right, t
 
 ## Daily use
 
-The home screen has three actions: **Start a new client** (name, then *A company* or *A sole proprietor*), **Paste details from WhatsApp** (coming in phase 12) and **Try a sample client**. Below them is the client list with a plain status for each client ("Ready to print", "3 things still needed", "Printed, waiting to be filed", "Filed"). Screens have their own addresses (`#/client/<id>`, `#/settings`), so the phone's back button works.
+The home screen has three actions: **Start a new client** (name, then *A company* or *A sole proprietor*), **Paste details from WhatsApp** (see below) and **Try a sample client**. Below them is the client list with a plain status for each client ("Ready to print", "3 things still needed", "Printed, waiting to be filed", "Filed"). Screens have their own addresses (`#/client/<id>`, `#/settings`), so the phone's back button works.
 
 1. **Try a sample client** adds a made-up company and sole proprietor (marked *Sample*) and opens the company. Tapping it again opens the existing samples; it never duplicates or overwrites them. **Remove sample clients** (home screen or Settings) deletes only the samples.
 2. Open a client. The page has four steps: **1 People involved** (add people, upload each signature photo), **2 Business details** (for a company also the directors, secretary, subscribers, auditor and shares), **3 Check before printing** (what is still needed, in everyday words, grouped by person; plus things worth checking) and **4 Print**.
 3. **Print**: Preview, check the warnings, Download PDF, print on A4. *Printer adjustment* (paper, output, shift, scale and the alignment sheet) is folded away under the print buttons; use the alignment sheet once per printer and the setting is remembered per form. Deleting a client is under **More** at the bottom of its page.
 4. **Settings** holds: **Save a backup** / **Restore from a backup** (do this regularly: it includes clients, signatures and print settings; clearing browser data erases everything), **Import clients from a spreadsheet** (download the template, send it to clients, import the filled file), sample removal, and under **Advanced**, **Calibrate forms**.
+
+## Paste details from WhatsApp
+
+**Paste details from WhatsApp** on the home screen takes a client's message (or several pasted together, including forwards with the `[date time] Name:` header) and reads it with fixed rules, offline. Nothing is saved until you tap **Create client**.
+
+- It understands labels however they are written (`Full Name:`, `Full Name-`, `Telephone Number  0…`, `Ghana Card Number (Ghana National ID): …`, `P. O BOX`, `HOUSE/BUILDING/FLAT`), with `*`/`•` bullets, *bold* marks and emojis. The headings and instructions of the details-request template are skipped. A label with nothing after it takes the next line, marked for checking.
+- Each repeated detail (a second "Full Name", or a new forwarded message) starts the next person. Business details given in several messages are merged; if they disagree, that is flagged.
+- Every value is shown with a badge: **✓**, **Check** (with the reason, e.g. a full name split by position, a digital address taken out of a longer text, a maiden name given for the mother's full name, a remark in brackets left out) or **Not valid** (e.g. a Ghana Card with the wrong number of digits, an email without an ending). The badge updates as you edit. "None" answers are dropped. Lines that could not be placed are listed at the bottom.
+- The registration type comes from the message ("Sole proprietorship…", "Limited by shares / guarantee…"; the app fills companies limited by shares) or is guessed from the number of people, and you can switch it. For a company you may tick roles per person (nothing is ticked for you); otherwise choose them on the client page. A person whose Ghana Card is already in the app, or repeated in the paste, is left out by default and the reason is shown.
+- For a sole proprietor, the person becomes the proprietor, their email and phone become the business contact, and their box number the postal address. If the address came with the business details, "The business is at the owner's home address" is ticked (you can untick it).
+
+The labels are shared with the spreadsheet import (`src/import/columns.ts` plus `src/import/labels.ts`), so a new spelling added there helps both. The reader is tested on the owner's real messages (details altered) in `src/import/fixtures/`.
 
 ## Forms that go with Form 3
 

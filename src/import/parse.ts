@@ -51,14 +51,14 @@ export function parseRegion(raw: string): string | undefined {
   return GHANA_REGIONS.find((r) => r.toLowerCase() === s);
 }
 
-function parseGender(raw: string): string | undefined {
+export function parseGender(raw: string): string | undefined {
   const s = clean(raw).toLowerCase();
   if (s === 'm' || s === 'male') return GENDERS[0];
   if (s === 'f' || s === 'female') return GENDERS[1];
   return undefined;
 }
 
-function parseTitle(raw: string): Title | undefined {
+export function parseTitle(raw: string): Title | undefined {
   const t = clean(raw).toLowerCase().replace(/\.$/, '');
   return ({ mr: 'Mr', mrs: 'Mrs', miss: 'Miss', ms: 'Ms', dr: 'Dr' } as Record<string, Title>)[t];
 }
