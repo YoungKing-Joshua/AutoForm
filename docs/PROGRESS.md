@@ -462,3 +462,20 @@ git log --all --oneline -- src/import/fixtures/sole-labelled-form.txt
 - The new look on your phone, and the wording of the guides and templates.
 - Send a template to a real client and paste it back.
 - Not re-run after the last small fixes: the phone check (in-sentence link and button layout) and the full test suite (only attention.test.ts was re-run after the name merge). Run `npm test` before relying on this.
+---
+
+## 2026-11-22: re-checks after the site redesign
+
+**Done**
+- Re-ran the checks left open in the previous entry, on the committed code (no code changed).
+- Correction to the previous entry: the name-merge test was already included in the 316 tests reported there; it was not an extra test.
+
+**Assumptions**
+- None.
+
+**Results**
+- Typecheck: pass. Tests: 316/316 (30 files). Build: pass.
+- Phone check (production build): all 19 everyday pages have no sideways overflow, no tap target under 44 px and no text under 12 px. The in-sentence link on the paste page is fixed, and so are the button layouts. Only the Advanced calibration tool still has 3 small controls (desktop tool, accepted). The signature editor saves; "See the printouts" builds the pack. Manifest and installability: no errors. Offline: home loads and calibration renders a PDF.
+
+**Check by eye**
+- Still open: the new site on a real phone, the guide and template wording, a real client sending back a template; earlier: real client files (phase 13), real digital addresses (phase 14), printed forms on real paper.
