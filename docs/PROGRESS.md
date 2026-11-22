@@ -479,3 +479,43 @@ git log --all --oneline -- src/import/fixtures/sole-labelled-form.txt
 
 **Check by eye**
 - Still open: the new site on a real phone, the guide and template wording, a real client sending back a template; earlier: real client files (phase 13), real digital addresses (phase 14), printed forms on real paper.
+---
+
+## 2026-11-22: private fixtures purged from git history
+
+**Done**
+- At the owner's request, removed the four partly-real fixture files (the old top-level `src/import/fixtures/*.txt` paths) from every commit. `git filter-branch` could not run (Git's shell is missing on this machine), so the same rewrite was done with git plumbing from a Node script: for each commit, its files minus those four paths, recommitted with the original author, committer, dates and message bytes.
+- Found and fixed my own slip: the 2026-11-21 purge instructions in this log used a phrase from the real messages as the search term. That line was rewritten in the three commits that had it, and in the working copy. The check is now "no commit contains the purged paths". CLAUDE.md section 9 now says never to use a message detail even as a search term.
+- Deleted the old history for good: removed the backup refs, expired the reflog, and ran `git gc --prune=now`.
+- CLAUDE.md section 9 updated.
+
+**Commit IDs changed** (older entries in this log quote the old ones). Commits before phase 12 are unchanged: baseline 1ac915f, abc2fe2, 9404f30.
+
+| Old | New | Commit |
+| --- | --- | --- |
+| 5d07fb1 | 127bc7b | Phase 12 |
+| 6f218d0 | 6df8c8f | Phase 13 |
+| 57a04b8 | 4d1f75c | Phase 14 |
+| 5f44c50 | 62271c9 | Phase 15 |
+| e79c0fb | 3b90798 | Step 2 folds |
+| 0066a0e | 8dd22a2 | Private material out of git |
+| fc0506a | cf13baa | Site redesign |
+| e5011c4 | f63430d | Re-checks log |
+
+**Checks**
+- The latest files are byte-identical before and after the rewrite (same tree, `be9846f`), apart from the one log line above.
+- Each rewritten commit differs from its original only by the four deleted files (or, for the three affected commits, by that one log line).
+- Authors, committers, dates and messages are identical.
+- Searching all commits for distinctive details from the real messages finds nothing. No commit contains the purged paths.
+- The four recorded versions of the private files and the old commits no longer exist in the repository. `git fsck --full`: no errors. The repository never had a remote, so nothing was ever online.
+- Your private copies in `src/import/fixtures/private/` and `samples.txt` are untouched (git-ignored, on disk).
+
+**Assumptions**
+- None.
+
+**Results**
+- Typecheck: pass. Tests: 316/316 (30 files, private fixtures included). Build: pass.
+
+**Check by eye**
+- If a copy of this folder was ever made elsewhere (USB stick, zip, another computer) before today, it still contains the old history: delete it or replace it with a fresh copy.
+- Claude Code's local record of the working sessions (under your user folder, `.claude/projects/...`) still contains the text of `samples.txt`; delete it if you want no copy there.
